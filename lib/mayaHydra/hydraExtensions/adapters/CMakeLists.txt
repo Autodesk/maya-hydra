@@ -10,6 +10,7 @@ target_sources(${TARGET_NAME}
         aiGaussianSplatAdapter.cpp
         aiSkydomeLightAdapter.cpp
 		aiAreaLightAdapter.cpp
+        aiVolumeAdapter.cpp
         areaLightAdapter.cpp
         cameraAdapter.cpp
         dagAdapter.cpp

@@ -105,6 +105,14 @@ public:
     virtual void RemovePrim() = 0;
     /// Insert the prim into the scene index.
     virtual void Populate() = 0;
+    /// Re-read the Maya data this adapter caches for its data sources and dirty what changed.
+    /// Requested with MayaHydraSceneIndex::RebuildFlagData; runs on the main thread during the
+    /// scene push, when the DG may be read and no render thread is inside Hydra sync.
+    virtual void RefreshData() { }
+    /// Update whatever follows the current time. Maya's dirty-plug callbacks do not fire
+    /// reliably for time-driven plugs, under the Evaluation Manager or while the render
+    /// thread runs. Main thread, with no render thread inside Hydra sync.
+    virtual void RefreshOnTimeChange() { }
 
     MAYAHYDRALIB_API
     /// Perform any one-time adapter initialization.
@@ -236,6 +244,13 @@ public:
 
     /// Return whether the prim emits light (used by light adapters).
     virtual bool Illuminated() const { return false; }
+
+    /// Return the `field:<name>` bindings of a volume prim, as (binding name, field prim path).
+    virtual std::vector<std::pair<TfToken, SdfPath>> GetVolumeFieldBindings() const { return {}; }
+
+    /// Return the material prim this adapter publishes and binds itself, or an empty path to bind
+    /// the scene index's material for the prim.
+    virtual SdfPath GetBoundMaterialOverride() const { return {}; }
 
 protected:
     /// Skip Hydra dirty notifications during file read, scene-index teardown, or when the

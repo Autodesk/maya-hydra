@@ -53,6 +53,7 @@
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/purposeSchema.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/imaging/hd/extentSchema.h>
@@ -199,6 +200,8 @@ const TfTokenVector& _NamesForType(const TfToken& type)
     static const TfTokenVector mesh = _GprimNames({ HdMeshSchemaTokens->mesh });
     static const TfTokenVector basisCurves
         = _GprimNames({ HdBasisCurvesSchemaTokens->basisCurves });
+    static const TfTokenVector volume
+        = _GprimNames({ HdVolumeFieldBindingSchema::GetSchemaToken() });
     static const TfTokenVector gprim = _GprimNames({});
     static const TfTokenVector light = {
         HdPrimvarsSchemaTokens->primvars, HdMaterialSchemaTokens->material,
@@ -233,6 +236,9 @@ const TfTokenVector& _NamesForType(const TfToken& type)
     }
     if (type == HdPrimTypeTokens->basisCurves) {
         return basisCurves;
+    }
+    if (type == HdPrimTypeTokens->volume) {
+        return volume;
     }
     // Meshes, basis curves, points and volumes, as per
     // https://github.com/PixarAnimationStudios/OpenUSD/blob/d3991f70df7d70ad7b7d2485c23a90ef8d05342b/pxr/imaging/hd/tokens.cpp#L68
@@ -364,6 +370,20 @@ MayaHydraDataSource::Get(const TfToken& name)
                 .Build();
         }
     }
+    else if (name == HdVolumeFieldBindingSchema::GetSchemaToken()) {
+        if (_type == HdPrimTypeTokens->volume) {
+            const auto bindings = _adapter->GetVolumeFieldBindings();
+            TfTokenVector                       names;
+            std::vector<HdDataSourceBaseHandle> paths;
+            names.reserve(bindings.size());
+            paths.reserve(bindings.size());
+            for (const auto& [bindingName, fieldPath] : bindings) {
+                names.push_back(bindingName);
+                paths.push_back(HdRetainedTypedSampledDataSource<SdfPath>::New(fieldPath));
+            }
+            return HdVolumeFieldBindingSchema::BuildRetained(names.size(), names.data(), paths.data());
+        }
+    }
     else if (name == HdPrimvarsSchemaTokens->primvars) {
         return _GetPrimvarsDataSource();
     }
@@ -489,7 +509,10 @@ TfToken MayaHydraDataSource::_InterpolationAsToken(HdInterpolation interpolation
 HdDataSourceBaseHandle
 MayaHydraDataSource::_GetMaterialBindingDataSource()
 {
-    const SdfPath path = _sceneIndex->GetMaterialId(_id);
+    SdfPath path = _adapter->GetBoundMaterialOverride();
+    if (path.IsEmpty()) {
+        path = _sceneIndex->GetMaterialId(_id);
+    }
     if (path.IsEmpty()) {
         return nullptr;
     }

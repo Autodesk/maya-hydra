@@ -99,6 +99,7 @@ public:
     {
         RebuildFlagPrim = 1 << 1,
         RebuildFlagCallbacks = 1 << 2,
+        RebuildFlagData = 1 << 3,
     };
     template <typename T> using AdapterMap = std::unordered_map<SdfPath, T, SdfPath::Hash>;
 
@@ -261,6 +262,9 @@ public:
     /// Dirty the cameras that moved. Maya's per-node world-matrix callbacks do not fire
     /// reliably under the Evaluation Manager during playback.
     void RefreshCamerasOnTimeChange();
+
+    /// Let shape adapters follow the current time (see MayaHydraAdapter::RefreshOnTimeChange).
+    void RefreshShapesOnTimeChange();
 
     /// Scene index path of the camera prim for \p camPath, or an empty path if none is
     /// published.
