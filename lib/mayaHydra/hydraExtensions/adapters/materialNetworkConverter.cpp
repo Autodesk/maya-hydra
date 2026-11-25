@@ -24,6 +24,7 @@
 #include <mayaHydraLib/hydraUtils.h>
 #include <mayaHydraLib/mixedUtils.h>
 
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/usd/sdr/registry.h>
 #include <pxr/usd/sdr/shaderProperty.h>
 #include <pxr/usd/sdf/schema.h>
@@ -35,6 +36,7 @@
 #include <maya/MPlugArray.h>
 #include <maya/MStatus.h>
 
+#include <algorithm>
 #include <mutex>
 #include <sstream>
 
@@ -68,6 +70,20 @@ void DebugPrintParameters(const std::map<TfToken, VtValue>& params)
 const TfToken _useSpecularWorkflowToken("useSpecularWorkflow");
 const TfToken _specularColorToken("specularColor");
 const TfToken _opacityToken("opacity");
+const TfToken _fallbackToken("fallback");
+
+bool HasInputConnection(
+    const HdMaterialNetwork& network,
+    const SdfPath&           nodePath,
+    const TfToken&           inputName)
+{
+    return std::any_of(
+        network.relationships.begin(),
+        network.relationships.end(),
+        [&](const HdMaterialRelationship& rel) {
+            return rel.outputId == nodePath && rel.outputName == inputName;
+        });
+}
 
 constexpr float defaultTextureMemoryLimit = 1e8f;
 constexpr float xRayOpacityValue
@@ -1019,6 +1035,35 @@ HdMaterialNode* MayaHydraMaterialNetworkConverter::GetMaterial(const MObject& ma
                     && specColorVal.UncheckedGet<GfVec3f>() != GfVec3f(1, 1, 1)) {
                     material.parameters[_useSpecularWorkflowToken] = VtValue(1);
                 }
+            }
+        }
+
+        // Read the mesh vertex colors (vertexColor primvar) into the diffuse color, matching the
+        // default "Ambient+Diffuse" color material channel with the "Overwrite" material blend of
+        // VP2. Meshes without vertex colors get the reader fallback, which is the material diffuse
+        // color. A texture driving the diffuse color takes precedence.
+        if (!HasInputConnection(_network, material.path, MayaHydraAdapterTokens->diffuseColor)) {
+            const auto it = material.parameters.find(MayaHydraAdapterTokens->diffuseColor);
+            if (it != material.parameters.cend() && it->second.IsHolding<GfVec3f>()) {
+                const GfVec3f& diffuseColor = it->second.UncheckedGet<GfVec3f>();
+                // the primvar is a vec4, which is redirected to vec3 diffuseColor.
+                HdMaterialNode reader;
+                reader.path = _prefix.AppendChild(TfToken(nodeNameString + "__vertexColorReader"));
+                reader.identifier = UsdImagingTokens->UsdPrimvarReader_float4;
+                reader.parameters[MayaHydraAdapterTokens->varname]
+                    = VtValue(MayaHydraAdapterTokens->vertexColor);
+                reader.parameters[_fallbackToken]
+                    = VtValue(GfVec4f(diffuseColor[0], diffuseColor[1], diffuseColor[2], 1.0f));
+                _network.nodes.push_back(reader);
+
+                HdMaterialRelationship rel;
+                rel.inputId = reader.path;
+                rel.inputName = MayaHydraAdapterTokens->result;
+                rel.outputId = material.path;
+                rel.outputName = MayaHydraAdapterTokens->diffuseColor;
+                _network.relationships.push_back(rel);
+
+                AddPrimvar(MayaHydraAdapterTokens->vertexColor);
             }
         }
 
