@@ -21,6 +21,20 @@ import time
 import threading
 import unittest
 
+def _extendedLengthPath(path):
+    '''
+    On Windows, return path in extended-length form (\\\\?\\ prefix), which
+    bypasses the MAX_PATH limit for processes that are not long-path-aware.
+    '''
+    if sys.platform != 'win32':
+        return path
+    path = os.path.abspath(path)
+    if path.startswith('\\\\?\\'):
+        return path
+    if path.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + path[2:]
+    return '\\\\?\\' + path
+
 def _setUpClass(modulePathName, pluginName, initializeStandalone):
     '''
     Common code for setUpClass() and readOnlySetUpClass()
@@ -57,7 +71,7 @@ def setUpClass(modulePathName, pluginName, initializeStandalone=True, suffix='')
     outputPath = os.path.join(os.path.abspath('.'), outputName)
     if os.path.exists(outputPath):
         # Remove previous test run output.
-        shutil.rmtree(outputPath)
+        shutil.rmtree(_extendedLengthPath(outputPath))
 
     os.mkdir(outputPath)
     os.chdir(outputPath)
