@@ -318,6 +318,9 @@ set(OUTLINE_MODE_EXCLUDED_TEST_SCRIPT_FILES
     cpp/testLegacyHighlightPassRouting.py
     # This test does not exercise selection.
     testBoundingBox.py
+    # Selection only changes the box's wireframe color and adds no outline, so the
+    # outline and legacy modes render the same.
+    cpp/testUnloadedPayloadBounds.py
 )
 
 # The ENV entry pinning a primary run's mode, empty when it can use the default.
