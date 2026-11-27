@@ -296,8 +296,10 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     testUnneededHighlightWire.py
 )
 
-# These scripts cannot run in outline mode, so their primary run is forced to
-# legacy and they get no _legacy counterpart.
+# These scripts run only once, with their primary run forced to legacy, and get
+# no _legacy counterpart. Either they cannot run in outline mode, or they have
+# no selection and therefore do not depend on the selection highlighting mode,
+# so a regular test and a _legacy test would cover the same thing.
 set(OUTLINE_MODE_EXCLUDED_TEST_SCRIPT_FILES
     testGeomSubsetsWireframeHighlight.py # TODO: To support when implementing HYDRA-2458 (geometry subsets)
     # Legacy-only by design: these compare wireframe-highlight images. Point instances and native
@@ -314,6 +316,8 @@ set(OUTLINE_MODE_EXCLUDED_TEST_SCRIPT_FILES
     # Legacy-only by design: checks pass routing of highlight prims that only exist in legacy
     # mode. The mode-independent pass-routing checks are in testPassFiltering.
     cpp/testLegacyHighlightPassRouting.py
+    # This test does not exercise selection.
+    testBoundingBox.py
 )
 
 # The ENV entry pinning a primary run's mode, empty when it can use the default.
