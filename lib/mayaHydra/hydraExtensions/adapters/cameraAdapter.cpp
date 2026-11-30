@@ -234,6 +234,13 @@ void MayaHydraCameraAdapter::CreateCallbacks()
             TF_UNUSED(transformNode);
             TF_UNUSED(modified);
             auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
+            // Maya fires this callback when it evaluates a changed world matrix, which can happen
+            // inside _ComputeTransform(), i.e. while Hydra syncs this camera (HYDRA-2738). The
+            // matrix being read is then the new one, and dirtying the prim during the sync is
+            // both redundant and unsafe.
+            if (adapter->IsComputingTransform()) {
+                return;
+            }
             adapter->InvalidateTransform();
             // Tumbling moves the world matrix without touching the fStop / focusDistance
             // plugs, so the transform locator alone would leave DOF state stale.
@@ -267,6 +274,22 @@ VtValue MayaHydraCameraAdapter::Get(const TfToken& key) { return MayaHydraShapeA
 
 GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {
+    // Reading the matrix below can make Maya evaluate it and fire the world-matrix-modified
+    // callback synchronously, see CreateCallbacks(). Restored on every return path.
+    struct ComputingTransformScope
+    {
+        explicit ComputingTransformScope(bool& flag)
+            : _flag(flag)
+            , _previous(flag)
+        {
+            _flag = true;
+        }
+        ~ComputingTransformScope() { _flag = _previous; }
+        bool& _flag;
+        bool  _previous;
+    };
+    const ComputingTransformScope computingScope(_computingTransform);
+
     // VP2 removes the camera transform's own scale from the view matrix, so scaling that
     // transform does not change the image. Remove it here too, or the camera prim's view matrix
     // squeezes the image and no longer matches the pick, which uses VP2's view matrix.
