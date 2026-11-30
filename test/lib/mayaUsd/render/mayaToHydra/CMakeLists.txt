@@ -67,6 +67,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testCurveTools.py
     testPolygonPrimitives.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
     testFootPrintNode.py
+    testExternalShapeAdapter.py
     testBackgroundColor.py
     testGrid.py
     testUsdTextureToggle.py
@@ -120,8 +121,9 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testUsdNestedNativeInstancePicking.py
     cpp/testUsdPickKind.py
     cpp/testPickingTwoRenderOverrides.py # Skips itself unless both Storm and Flash are registered
+    cpp/testPickingSharedFramePasses.py
     cpp/testNurbsSurfaces.py
-    cpp/testGeomSubsetsPicking.py|disabledOn:HdFlash:HYDRA-2672 # HYDRA-2672 : Geom subset picking doesn't update UFE selection
+    cpp/testGeomSubsetsPicking.py
     cpp/testSinglePicking.py
     cpp/testSceneIndexDirtying.py
     cpp/testFvpDirtyNotifier.py
@@ -227,6 +229,17 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_VP2_RENDER_DELEGATE
 	testDataProducerSelHighlight.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
 )
 
+# Only registered when Maya has the render item override API. With it, they run
+# whatever MAYAHYDRA_RENDER_ITEM_OVERRIDE says: both paths draw the same images.
+if(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        testSmoothCage.py
+        testMapBorder.py
+        testCulling.py
+        testSmoothMaterials.py
+    )
+endif()
+
 # Interactive unit test scripts for Hydra Generative Procedurals.
 set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_GENERATIVE_PROCEDURAL
     cpp/testHydraGenerativeProcedural.py
@@ -243,6 +256,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_PIPELINE_OVERLAP
 set(INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE
     testMayaComponentsPicking.py|disabledOn:osx:HYDRA-1882 # HYDRA-1882 : Crash in HdxOitResolveTask on OSX | HYDRA-2605 : Component overlays are not carried by the render item override
     testUnneededHighlightWire.py # A render item override carrier's wire is always translated, then hidden
+    testCustomMaterial.py # Covers the custom vertex buffer to primvar translation of the stock render item path
 )
 
 # Every interactive test runs in both selection highlighting modes: the primary
@@ -297,6 +311,14 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     testOutlineRefinement.py
     testOutlinePointInstances.py
     testOutlineNativeInstances.py
+    # Their reference images are outline-mode images; a highlight wire would draw over
+    # testMapBorder's border.
+    testSmoothCage.py
+    testMapBorder.py
+    # Mode-independent: nothing is selected, so there is no highlight to differ.
+    testCulling.py
+    testSmoothMaterials.py
+    testExternalShapeAdapter.py
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py

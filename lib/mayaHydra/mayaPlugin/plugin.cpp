@@ -102,11 +102,11 @@ namespace {
 void initialize()
 {
     Fvp::InitializationParams fvpInitParams;
-    if (MGlobal::mayaState() != MGlobal::kBatch) {
-        // MayaColorPreferencesTranslator ctor will throw an exception
-        // on construction in batch mode, as 
-        // MayaHydra::getRGBAColorPreferenceValue() fails because
-        // the Maya displayRGBColor command is unavailable in batch mode.
+    // MayaColorPreferencesTranslator ctor will throw an exception outside
+    // interactive mode, as MayaHydra::getRGBAColorPreferenceValue() fails
+    // because the Maya displayRGBColor command is unavailable there.
+    // In standalone mayapy, mayaState() returns kLibraryApp, not kBatch.
+    if (MGlobal::mayaState() == MGlobal::kInteractive) {
         fvpInitParams.colorPreferencesNotificationProvider
             = MayaHydra::MayaColorPreferencesTranslator::getInstance().shared_from_this();
         fvpInitParams.colorPreferencesTranslator
@@ -118,7 +118,7 @@ void initialize()
 void finalize()
 {
     Fvp::InitializationParams fvpInitParams;
-    if (MGlobal::mayaState() != MGlobal::kBatch) {
+    if (MGlobal::mayaState() == MGlobal::kInteractive) {
         fvpInitParams.colorPreferencesNotificationProvider
             = MayaHydra::MayaColorPreferencesTranslator::getInstance().shared_from_this();
         fvpInitParams.colorPreferencesTranslator
