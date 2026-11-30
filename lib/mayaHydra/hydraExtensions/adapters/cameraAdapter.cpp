@@ -24,6 +24,7 @@
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
 
 #include <pxr/base/gf/interval.h>
+#include <pxr/base/tf/scoped.h>
 #include <pxr/imaging/hd/camera.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/changeTracker.h>
@@ -276,19 +277,7 @@ GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {
     // Reading the matrix below can make Maya evaluate it and fire the world-matrix-modified
     // callback synchronously, see CreateCallbacks(). Restored on every return path.
-    struct ComputingTransformScope
-    {
-        explicit ComputingTransformScope(bool& flag)
-            : _flag(flag)
-            , _previous(flag)
-        {
-            _flag = true;
-        }
-        ~ComputingTransformScope() { _flag = _previous; }
-        bool& _flag;
-        bool  _previous;
-    };
-    const ComputingTransformScope computingScope(_computingTransform);
+    const TfScopedVar<bool> computingScope(_computingTransform, true);
 
     // VP2 removes the camera transform's own scale from the view matrix, so scaling that
     // transform does not change the image. Remove it here too, or the camera prim's view matrix
