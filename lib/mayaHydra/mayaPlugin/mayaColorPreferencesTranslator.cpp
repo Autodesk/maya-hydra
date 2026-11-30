@@ -114,7 +114,10 @@ void MayaColorPreferencesTranslator::onPreferencesChanged(void* clientData)
 void MayaColorPreferencesTranslator::onIdle(void* clientData)
 {
     auto* translator = static_cast<MayaColorPreferencesTranslator*>(clientData);
-    translator->syncPreferences();
+    if (!translator->syncPreferences()) {
+        PXR_NAMESPACE_USING_DIRECTIVE;
+        TF_WARN("mayaHydra was not able to track Maya color preferences; fallback colors will be used.");
+    }
     // Regardless of whether syncPreferences succeeded or not, remove the callback.
     // It should succeed on the first try; if it did not, we have a bigger problem
     // going on, and we will fall back on default colors anyways. Running the
