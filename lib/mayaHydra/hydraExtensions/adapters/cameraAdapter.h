@@ -83,12 +83,6 @@ public:
     MAYAHYDRALIB_API
     static const std::unordered_set<std::string>& GetCameraParamAttributeNamesForTest();
 
-    /// Dirty the camera prim after its world matrix moved: the transform, and the camera params
-    /// and primvars, which carry the depth of field state. Tumbling moves the world matrix without
-    /// touching the fStop / focusDistance plugs, so the transform locator alone would leave that
-    /// state stale.
-    void DirtyTransformAndDependents();
-
 protected:
     /// Return the Hydra camera type token.
     static TfToken CameraType();

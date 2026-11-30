@@ -1248,10 +1248,8 @@ void MayaHydraSceneIndex::RefreshCamerasOnTimeChange()
 {
     _MapAdapter<MayaHydraCameraAdapter>(
         [](MayaHydraCameraAdapter* a) {
-            // The world-matrix-modified callback stays silent while the adapter computes its
-            // transform (HYDRA-2738), so dirty what it would have.
             if (a->UpdateTransformIfChanged()) {
-                a->DirtyTransformAndDependents();
+                MayaHydra::DirtyNotifier(a).dirtyTransform();
             }
         },
         _cameraAdapters);

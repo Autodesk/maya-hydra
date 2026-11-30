@@ -243,7 +243,9 @@ void MayaHydraCameraAdapter::CreateCallbacks()
                 return;
             }
             adapter->InvalidateTransform();
-            adapter->DirtyTransformAndDependents();
+            // The camera params and primvars come from camera shape plugs, not from the world
+            // matrix: moving the camera only changes its transform.
+            MayaHydra::DirtyNotifier(adapter).dirtyTransform();
         },
         reinterpret_cast<void*>(this),
         &status);
@@ -267,11 +269,6 @@ void MayaHydraCameraAdapter::RemovePrim()
 bool MayaHydraCameraAdapter::HasType(const TfToken& typeId) const { return typeId == CameraType(); }
 
 VtValue MayaHydraCameraAdapter::Get(const TfToken& key) { return MayaHydraShapeAdapter::Get(key); }
-
-void MayaHydraCameraAdapter::DirtyTransformAndDependents()
-{
-    MayaHydra::DirtyNotifier(this).dirtyTransform().dirtyCameraParams().dirtyPrimvars();
-}
 
 GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {
