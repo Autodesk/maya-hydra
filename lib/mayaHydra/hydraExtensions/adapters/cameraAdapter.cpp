@@ -238,16 +238,11 @@ void MayaHydraCameraAdapter::CreateCallbacks()
             // inside _ComputeTransform(), i.e. while Hydra syncs this camera (HYDRA-2738). The
             // matrix being read is then the new one, and dirtying the prim during the sync is
             // both redundant and unsafe.
-            if (adapter->IsComputingTransform()) {
+            if (adapter->_computingTransform) {
                 return;
             }
             adapter->InvalidateTransform();
-            // Tumbling moves the world matrix without touching the fStop / focusDistance
-            // plugs, so the transform locator alone would leave DOF state stale.
-            MayaHydra::DirtyNotifier(adapter)
-                .dirtyTransform()
-                .dirtyCameraParams()
-                .dirtyPrimvars();
+            adapter->DirtyTransformAndDependents();
         },
         reinterpret_cast<void*>(this),
         &status);
@@ -271,6 +266,11 @@ void MayaHydraCameraAdapter::RemovePrim()
 bool MayaHydraCameraAdapter::HasType(const TfToken& typeId) const { return typeId == CameraType(); }
 
 VtValue MayaHydraCameraAdapter::Get(const TfToken& key) { return MayaHydraShapeAdapter::Get(key); }
+
+void MayaHydraCameraAdapter::DirtyTransformAndDependents()
+{
+    MayaHydra::DirtyNotifier(this).dirtyTransform().dirtyCameraParams().dirtyPrimvars();
+}
 
 GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {

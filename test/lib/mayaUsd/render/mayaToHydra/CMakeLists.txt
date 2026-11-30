@@ -190,6 +190,14 @@ if(MAYA_APP_VERSION VERSION_GREATER 2027 AND USD_VERSION VERSION_GREATER_EQUAL "
     )
 endif()
 
+# OpenUSD 26.05 added the verification this test relies on: an unsafe scene index
+# invalidation sent during SyncAll (HdSceneIndexAdapterSceneDelegate::PrimsDirtied).
+if(USD_VERSION VERSION_GREATER_EQUAL "0.26.05")
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        testCameraTransformSyncAll.py
+    )
+endif()
+
 #Add this test only if the MayaUsd_FOUND (so also MAYAUSDAPI_LIBRARY) has been found during compile time.
 if(MayaUsd_FOUND)
     list(APPEND INTERACTIVE_TEST_SCRIPT_FILES testMayaUsdAPIUsage.py)
@@ -311,6 +319,7 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     testCulling.py
     testSmoothMaterials.py
     testExternalShapeAdapter.py
+    testCameraTransformSyncAll.py
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py

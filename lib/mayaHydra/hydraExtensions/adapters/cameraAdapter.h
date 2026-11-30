@@ -83,10 +83,11 @@ public:
     MAYAHYDRALIB_API
     static const std::unordered_set<std::string>& GetCameraParamAttributeNamesForTest();
 
-    /// True while _ComputeTransform() reads the Maya world matrix. Reading it can make Maya
-    /// evaluate the matrix and fire this adapter's world-matrix-modified callback synchronously;
-    /// that callback must then not dirty the prim, as the value being read is already the new one.
-    bool IsComputingTransform() const { return _computingTransform; }
+    /// Dirty the camera prim after its world matrix moved: the transform, and the camera params
+    /// and primvars, which carry the depth of field state. Tumbling moves the world matrix without
+    /// touching the fStop / focusDistance plugs, so the transform locator alone would leave that
+    /// state stale.
+    void DirtyTransformAndDependents();
 
 protected:
     /// Return the Hydra camera type token.
@@ -96,6 +97,9 @@ protected:
     GfMatrix4d _ComputeTransform() const override;
 
 private:
+    /// True while _ComputeTransform() reads the Maya world matrix. Reading it can make Maya
+    /// evaluate the matrix and fire this adapter's world-matrix-modified callback synchronously;
+    /// that callback must then not dirty the prim, as the value being read is already the new one.
     mutable bool _computingTransform = false;
 };
 
