@@ -15,8 +15,6 @@
 
 #include "mayaColorPreferencesTranslator.h"
 
-#include "colorNotFoundException.h"
-
 #include <mayaHydraLib/mayaUtils.h>
 #include <mayaHydraLib/mixedUtils.h>
 
@@ -55,88 +53,96 @@ MayaColorPreferencesTranslator::MayaColorPreferencesTranslator()
         "DisplayColorChanged", MayaColorPreferencesTranslator::onPreferencesChanged, this));
     _callbackIds.append(MEventMessage::addEventCallback(
         "DisplayRGBColorChanged", MayaColorPreferencesTranslator::onPreferencesChanged, this));
-    // Here is where we specify which colors get translated to the Flow Viewport.
-    // trackRGBAColor will map a color name to a Flow Viewport token (and vice-versa).
-    // trackIndexedColor will map a color name + table name to a Flow Viewport token (and
-    // vice-versa).
-    trackRGBAColor(kLeadColorName, PXR_NS::FvpColorPreferencesTokens->wireframeSelection);
-    trackRGBAColor(
-        kPolymeshActiveColorName, PXR_NS::FvpColorPreferencesTokens->wireframeSelectionSecondary);
-    trackRGBAColor(kPolymeshDormantColorName, PXR_NS::FvpColorPreferencesTokens->polymeshDormant);
-    trackIndexedColor(
-        kPolyVertexColorName,
-        kActiveColorTableName,
-        PXR_NS::FvpColorPreferencesTokens->vertexSelection);
-    trackIndexedColor(
-        kPolyEdgeColorName,
-        kActiveColorTableName,
-        PXR_NS::FvpColorPreferencesTokens->edgeSelection);
-    trackIndexedColor(
-        kPolyFaceColorName,
-        kActiveColorTableName,
-        PXR_NS::FvpColorPreferencesTokens->faceSelection);
+    if (!syncPreferences()) {
+        // Maya can load this plug-in before its color preferences are available. Retry from
+        // Maya's main-thread idle event rather than leaving Flow Viewport without a translator.
+        _idleCallbackId
+            = MEventMessage::addEventCallback("idle", MayaColorPreferencesTranslator::onIdle, this);
+    }
 }
 
 MayaColorPreferencesTranslator::~MayaColorPreferencesTranslator()
 {
     MMessage::removeCallbacks(_callbackIds);
+    if (_idleCallbackId != 0) {
+        MMessage::removeCallback(_idleCallbackId);
+    }
 }
 
-void MayaColorPreferencesTranslator::trackRGBAColor(
+bool MayaColorPreferencesTranslator::trackRGBAColor(
     const std::string&     mayaColorName,
     const PXR_NS::TfToken& fvpColorToken)
 {
     PXR_NS::GfVec4f color;
-    if (getRGBAColorPreferenceValue(mayaColorName, color)) {
-        MayaRGBAColor colorEntry = { mayaColorName, color };
-        _rgbaColorsCache.emplace(fvpColorToken, colorEntry);
-    } else {
-        throw RGBAColorNotFoundException(mayaColorName);
+    if (!getRGBAColorPreferenceValue(mayaColorName, color)) {
+        return false;
     }
+
+    const auto [it, inserted]
+        = _rgbaColorsCache.emplace(fvpColorToken, MayaRGBAColor { mayaColorName, color });
+    if (!inserted && color != it->second.color) {
+        notify(Fvp::ColorChanged(fvpColorToken, it->second.color, color));
+        it->second.color = color;
+    }
+    return true;
 }
 
-void MayaColorPreferencesTranslator::trackIndexedColor(
+bool MayaColorPreferencesTranslator::trackIndexedColor(
     const std::string&     mayaColorName,
     const std::string&     colorTableName,
     const PXR_NS::TfToken& fvpColorToken)
 {
     PXR_NS::GfVec4f color;
-    if (getIndexedColorPreferenceValue(mayaColorName, colorTableName, color)) {
-        MayaIndexedColor colorEntry = { mayaColorName, colorTableName, color };
-        _indexedColorsCache.emplace(fvpColorToken, colorEntry);
-    } else {
-        throw IndexedColorNotFoundException(mayaColorName, colorTableName);
+    if (!getIndexedColorPreferenceValue(mayaColorName, colorTableName, color)) {
+        return false;
     }
+
+    const auto [it, inserted] = _indexedColorsCache.emplace(
+        fvpColorToken, MayaIndexedColor { mayaColorName, colorTableName, color });
+    if (!inserted && color != it->second.color) {
+        notify(Fvp::ColorChanged(fvpColorToken, it->second.color, color));
+        it->second.color = color;
+    }
+    return true;
 }
 
 void MayaColorPreferencesTranslator::onPreferencesChanged(void* clientData)
 {
-    getInstance().syncPreferences();
+    static_cast<MayaColorPreferencesTranslator*>(clientData)->syncPreferences();
 }
 
-void MayaColorPreferencesTranslator::syncPreferences()
+void MayaColorPreferencesTranslator::onIdle(void* clientData)
 {
-    for (auto& rgbaColorMapping : _rgbaColorsCache) {
-        MayaRGBAColor&  rgbaColorEntry = rgbaColorMapping.second;
-        PXR_NS::GfVec4f currColor;
-        if (getRGBAColorPreferenceValue(rgbaColorEntry.colorName, currColor)
-            && currColor != rgbaColorEntry.color) {
-            notify(Fvp::ColorChanged(rgbaColorMapping.first, rgbaColorEntry.color, currColor));
-            rgbaColorEntry.color = currColor;
-        }
+    auto* translator = static_cast<MayaColorPreferencesTranslator*>(clientData);
+    if (translator->syncPreferences()) {
+        MMessage::removeCallback(translator->_idleCallbackId);
+        translator->_idleCallbackId = 0;
     }
+}
 
-    for (auto& indexedColorMapping : _indexedColorsCache) {
-        MayaIndexedColor& indexedColorEntry = indexedColorMapping.second;
-        PXR_NS::GfVec4f   currColor;
-        if (getIndexedColorPreferenceValue(
-                indexedColorEntry.colorName, indexedColorEntry.tableName, currColor)
-            && currColor != indexedColorEntry.color) {
-            notify(
-                Fvp::ColorChanged(indexedColorMapping.first, indexedColorEntry.color, currColor));
-            indexedColorEntry.color = currColor;
-        }
-    }
+bool MayaColorPreferencesTranslator::syncPreferences()
+{
+    // Here is where we specify which colors get translated to the Flow Viewport.
+    const bool leadReady
+        = trackRGBAColor(kLeadColorName, PXR_NS::FvpColorPreferencesTokens->wireframeSelection);
+    const bool polymeshActiveReady = trackRGBAColor(
+        kPolymeshActiveColorName, PXR_NS::FvpColorPreferencesTokens->wireframeSelectionSecondary);
+    const bool polymeshDormantReady = trackRGBAColor(
+        kPolymeshDormantColorName, PXR_NS::FvpColorPreferencesTokens->polymeshDormant);
+    const bool vertexReady = trackIndexedColor(
+        kPolyVertexColorName,
+        kActiveColorTableName,
+        PXR_NS::FvpColorPreferencesTokens->vertexSelection);
+    const bool edgeReady = trackIndexedColor(
+        kPolyEdgeColorName,
+        kActiveColorTableName,
+        PXR_NS::FvpColorPreferencesTokens->edgeSelection);
+    const bool faceReady = trackIndexedColor(
+        kPolyFaceColorName,
+        kActiveColorTableName,
+        PXR_NS::FvpColorPreferencesTokens->faceSelection);
+    return leadReady && polymeshActiveReady && polymeshDormantReady && vertexReady && edgeReady
+        && faceReady;
 }
 
 bool MayaColorPreferencesTranslator::getColor(
