@@ -20,14 +20,14 @@
 
 // VtVisitValue dispatches every Vt value type, so all of them must be complete.
 #include <pxr/base/arch/demangle.h>
+#include <pxr/base/arch/library.h>
+#include <pxr/base/arch/symbols.h>
 #include <pxr/base/vt/typeHeaders.h>
 #include <pxr/base/vt/visitValue.h>
 #if __has_include(<pxr/base/vt/arrayEdit.h>)
 #include <pxr/base/vt/arrayEdit.h>
 #endif
 #include <pxr/base/work/loops.h>
-#include <pxr/base/plug/plugin.h>
-#include <pxr/base/plug/registry.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/categoriesSchema.h>
@@ -1294,17 +1294,23 @@ void RegisterRenderThreadCaptureSceneIndexPlugin()
 
     // The registry keeps the callback, a function in this library, for the rest
     // of the process, and every render index created after this calls it,
-    // including mayaUsd's. Plug never unloads a library it loaded, so loading
-    // this one through it keeps the callback valid once mayaHydra is unloaded.
+    // including mayaUsd's. Opening this library once more, and never closing
+    // it, keeps the callback valid once mayaHydra is unloaded.
     // A plugin id instead of a callback would need a loadWithRenderer entry in
     // plugInfo.json to survive the default (hybrid) ordering policy, and that
     // would load this library with every renderer in every session.
-    if (PlugPluginPtr plugin = PlugRegistry::GetInstance().GetPluginWithName("mayaHydraLib")) {
-        plugin->Load();
-    } else {
-        TF_WARN("The mayaHydraLib plugin is not registered, so the render thread "
-                "capture cannot be registered either. The render thread will read "
-                "the live scene.");
+    std::string libraryPath;
+    if (!ArchGetAddressInfo(
+            reinterpret_cast<void*>(&_AppendCaptureSceneIndex),
+            &libraryPath,
+            nullptr,
+            nullptr,
+            nullptr)
+        || !ArchLibraryOpen(libraryPath, ARCH_LIBRARY_NOW)) {
+        TF_WARN("Cannot keep %s loaded (%s), so the render thread capture is not "
+                "registered. The render thread will read the live scene.",
+                libraryPath.empty() ? "mayaHydraLib" : libraryPath.c_str(),
+                ArchLibraryError().c_str());
         return;
     }
 

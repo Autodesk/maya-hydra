@@ -167,8 +167,8 @@ before the render delegate's own observers (Flash's is at 9999).  It is a
 callback registration rather than a plugin id, because the default hybrid
 ordering policy drops a plugin id that has no `loadWithRenderer` entry in
 `plugInfo.json`, and such an entry would load `mayaHydraLib` with every renderer
-in every session.  `mayaHydraLib` is loaded through Plug, which never unloads a
-library, so the callback stays valid after the mayaHydra plugin is unloaded.
+in every session.  Registering opens `mayaHydraLib` once more and never closes
+it, so the callback stays valid after the mayaHydra plugin is unloaded.
 
 The capture passes everything straight through until it is activated, which
 happens on the first frame submitted to the render thread.  From then on it:
