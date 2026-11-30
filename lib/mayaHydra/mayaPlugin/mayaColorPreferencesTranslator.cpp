@@ -80,7 +80,7 @@ bool MayaColorPreferencesTranslator::trackRGBAColor(
 
     const auto [it, inserted]
         = _rgbaColorsCache.emplace(fvpColorToken, MayaRGBAColor { mayaColorName, color });
-    if (!inserted && color != it->second.color) {
+    if (color != it->second.color) {
         notify(Fvp::ColorChanged(fvpColorToken, it->second.color, color));
         it->second.color = color;
     }
@@ -99,7 +99,7 @@ bool MayaColorPreferencesTranslator::trackIndexedColor(
 
     const auto [it, inserted] = _indexedColorsCache.emplace(
         fvpColorToken, MayaIndexedColor { mayaColorName, colorTableName, color });
-    if (!inserted && color != it->second.color) {
+    if (color != it->second.color) {
         notify(Fvp::ColorChanged(fvpColorToken, it->second.color, color));
         it->second.color = color;
     }
@@ -114,7 +114,12 @@ void MayaColorPreferencesTranslator::onPreferencesChanged(void* clientData)
 void MayaColorPreferencesTranslator::onIdle(void* clientData)
 {
     auto* translator = static_cast<MayaColorPreferencesTranslator*>(clientData);
-    if (translator->syncPreferences()) {
+    translator->syncPreferences();
+    // Regardless of whether syncPreferences succeeded or not, remove the callback.
+    // It should succeed on the first try; if it did not, we have a bigger problem
+    // going on, and we will fall back on default colors anyways. Running the
+    // callback continuously could be expensive.
+    if (translator->_idleCallbackId != 0) {
         MMessage::removeCallback(translator->_idleCallbackId);
         translator->_idleCallbackId = 0;
     }
@@ -123,6 +128,9 @@ void MayaColorPreferencesTranslator::onIdle(void* clientData)
 bool MayaColorPreferencesTranslator::syncPreferences()
 {
     // Here is where we specify which colors get translated to the Flow Viewport.
+    // trackRGBAColor will map a color name to a Flow Viewport token (and vice-versa).
+    // trackIndexedColor will map a color name + table name to a Flow Viewport token (and
+    // vice-versa).
     const bool leadReady
         = trackRGBAColor(kLeadColorName, PXR_NS::FvpColorPreferencesTokens->wireframeSelection);
     const bool polymeshActiveReady = trackRGBAColor(
