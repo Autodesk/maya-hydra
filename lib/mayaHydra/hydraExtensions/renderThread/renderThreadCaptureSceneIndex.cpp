@@ -523,13 +523,14 @@ void _WarnUnlistedNames(const SdfPath& primPath, const HdSceneIndexPrim& prim)
         for (size_t i = 0; owner && i + 1 < locator.GetElementCount(); ++i) {
             owner = HdContainerDataSource::Cast(owner->Get(locator.GetElement(i)));
         }
+        const HdContainerDataSource* ownerPtr = owner.get();
         TF_WARN(
             "%s (%s) serves '%s' but its container (%s) does not list it in GetNames(), so "
             "the render thread's copy of the scene drops it.",
             primPath.GetText(),
             prim.primType.GetText(),
             locator.GetString().c_str(),
-            owner ? ArchGetDemangled(typeid(*owner)).c_str() : "null");
+            ownerPtr ? ArchGetDemangled(typeid(*ownerPtr)).c_str() : "null");
     }
 }
 
