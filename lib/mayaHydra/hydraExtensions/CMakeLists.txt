@@ -16,6 +16,7 @@ target_sources(${TARGET_NAME}
         mixedUtils.cpp
         mhWireframeColorInterfaceImp.cpp
         mhLeadObjectPathTracker.cpp
+        mhMayaNodePathMapperRegistration.cpp
         mhSharedGLContext.cpp
         profilingUtils.cpp
         tokens.cpp
@@ -33,6 +34,7 @@ set(HEADERS
     mixedUtils.h
     mhWireframeColorInterfaceImp.h
     mhLeadObjectPathTracker.h
+    mhMayaNodePathMapperRegistration.h
     mhSceneModifiedGuard.h
     mhSharedGLContext.h
     profilingUtils.h

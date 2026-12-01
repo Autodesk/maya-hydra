@@ -28,6 +28,7 @@
 
 //maya headers
 #include <maya/MObjectHandle.h>
+#include <maya/MSceneMessage.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -66,6 +67,10 @@ MayaDataProducerSceneIndexData::MayaDataProducerSceneIndexData(FVP_NS_DEF::DataP
 
 MayaDataProducerSceneIndexData::~MayaDataProducerSceneIndexData()
 {
+    if (_afterImportCbId) {
+        CHECK_MSTATUS(MMessage::removeCallback(_afterImportCbId));
+        _afterImportCbId = 0;
+    }
     if (_ufeSceneChangesHandler) {
         Ufe::Scene::instance().removeObserver(_ufeSceneChangesHandler);
         _ufeSceneChangesHandler.reset();
@@ -107,6 +112,12 @@ void MayaDataProducerSceneIndexData::SetupUfeObservation(const MDagPath& dagPath
     _ufeSceneChangesHandler = std::make_shared<UfeSceneChangesHandler>(*this);
     Ufe::Scene::instance().addObserver(_ufeSceneChangesHandler);
 
+    _dccNodeHandle = MObjectHandle(dagPath.node());
+    MStatus status;
+    _afterImportCbId = MSceneMessage::addCallback(
+        MSceneMessage::kAfterImport, &MayaDataProducerSceneIndexData::AfterImportCb, this, &status);
+    CHECK_MSTATUS(status);
+
     // Note : while we currently use a query-based approach to update the transform and visibility,
     // we could also move to a UFE notifications-based approach if necessary. In this case, we would
     // setup the subject-observer relationships here.
@@ -119,6 +130,23 @@ void MayaDataProducerSceneIndexData::SetupUfeObservation(const MDagPath& dagPath
     // UpdateTransform() if the received notification is relevant (i.e. if the data producer's path
     // starts with the notification's path, the same way as in
     // MayaDataProducerSceneIndexData::UfeSceneChangesHandler::operator()).
+}
+
+void MayaDataProducerSceneIndexData::ResyncPathFromDCCNode()
+{
+    if (!_path.has_value() || !_dccNodeHandle.isValid() || !_dccNodeHandle.isAlive()) {
+        return;
+    }
+    MDagPath dagPath;
+    if (MDagPath::getAPathTo(_dccNodeHandle.object(), dagPath) == MS::kSuccess) {
+        _path = Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
+    }
+}
+
+/* static */
+void MayaDataProducerSceneIndexData::AfterImportCb(void* clientData)
+{
+    static_cast<MayaDataProducerSceneIndexData*>(clientData)->ResyncPathFromDCCNode();
 }
 
 bool MayaDataProducerSceneIndexData::UpdateVisibility()

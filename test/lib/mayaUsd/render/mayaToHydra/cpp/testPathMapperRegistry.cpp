@@ -20,9 +20,14 @@
 #include <flowViewport/selection/fvpPathMapperRegistry.h>
 #include <flowViewport/selection/fvpPathMapper.h>
 
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/imaging/hd/xformSchema.h>
+
 #include <ufe/pathString.h>
 
 #include <gtest/gtest.h>
+
+#include <string>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 using namespace MayaHydra;
@@ -120,6 +125,53 @@ TEST(TestPathMapperRegistry, testRegistry)
 
 // The default render description node is mapped while any registry has its scene index: a
 // render override, or a batch render. The registries share the path mapper registration.
+// Testing argument: a UFE path string.  A path mapper is registered for it
+// (the fallback mapper does not count).
+TEST(TestPathMapperRegistry, hasMapper)
+{
+    auto [argc, argv] = getTestingArgs();
+    ASSERT_EQ(argc, 1);
+    ASSERT_TRUE(Fvp::PathMapperRegistry::Instance().HasMapper(Ufe::PathString::path(argv[0])))
+        << argv[0];
+}
+
+// Testing arguments: a UFE path string, then the expected world translation
+// x y z.  The path is mapped to a scene index prim, and each of its children
+// has that world translation, e.g. the sole and heel of a footprint node,
+// which follow the transform of the node's Maya parent.
+TEST(TestPathMapperRegistry, mappedChildrenWorldTranslation)
+{
+    auto [argc, argv] = getTestingArgs();
+    ASSERT_EQ(argc, 4);
+    const auto appPath = Ufe::PathString::path(argv[0]);
+    ASSERT_TRUE(Fvp::PathMapperRegistry::Instance().HasMapper(appPath)) << argv[0];
+    const SdfPath primPath = Fvp::sceneIndexPath(appPath);
+    ASSERT_FALSE(primPath.IsEmpty()) << argv[0];
+    const GfVec3d expected(std::stod(argv[1]), std::stod(argv[2]), std::stod(argv[3]));
+
+    // Frame pass filtering keeps the paths of the prims it filters out, with
+    // an empty type: use the terminal scene index where the children are typed.
+    const auto sceneIndex = FindTerminalSceneIndexWithPrim(
+        GetTerminalSceneIndices(),
+        [&primPath](const HdSceneIndexBasePtr& si, const SdfPath& path) {
+            return path.GetParentPath() == primPath && !si->GetPrim(path).primType.IsEmpty();
+        });
+    ASSERT_TRUE(sceneIndex) << "No typed child prim under " << primPath.GetText();
+
+    const auto children = sceneIndex->GetChildPrimPaths(primPath);
+    ASSERT_FALSE(children.empty()) << primPath.GetText();
+    for (const auto& child : children) {
+        const auto prim = sceneIndex->GetPrim(child);
+        auto xformSchema = HdXformSchema::GetFromParent(prim.dataSource);
+        ASSERT_TRUE(xformSchema) << child.GetText();
+        auto matrixDs = xformSchema.GetMatrix();
+        ASSERT_TRUE(matrixDs) << child.GetText();
+        const GfVec3d translation = matrixDs->GetTypedValue(0.0f).ExtractTranslation();
+        EXPECT_TRUE(GfIsClose(translation, expected, 1e-6))
+            << child.GetText() << ": " << translation << " != " << expected;
+    }
+}
+
 TEST(TestPathMapperRegistry, renderDescriptionMapperRegistered)
 {
     ASSERT_TRUE(Fvp::PathMapperRegistry::Instance().HasMapper(UsdDefaultRenderDescriptionNodePath()));

@@ -136,6 +136,12 @@ class TestFootPrintNode(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUtils
             cmds.refresh()
             self.assertSnapshotClose("footPrint_AfterModifs.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT)
 
+            # The bounding box scales with size (HYDRA-2773: the query goes
+            # through MhFootPrint::boundingBox()).
+            expected = [3.0 * v for v in (-0.17, 0.0, -0.7, 0.17, 0.0, 0.3)]
+            for actual, exp in zip(cmds.exactWorldBoundingBox(footPrintNodeName), expected):
+                self.assertAlmostEqual(actual, exp, places=5)
+
             #Switch to VP2
             self.setViewport2Renderer()
             #Switch back to Hydra
@@ -512,6 +518,80 @@ class TestFootPrintNode(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUtils
             cmds.mayaHydraCppTest('|transform1|MhFootPrint1', f="TestUsdPicking.pickPrim")
 
             self.assertEqual(['MhFootPrint1'], cmds.ls(sl=True))
+
+    # Check that each footprint shape has its own path mapper, for selection
+    # highlighting (the fallback mapper does not count).
+    def _assertMapped(self, shapePaths):
+        for path in shapePaths:
+            cmds.mayaHydraCppTest(path, f='TestPathMapperRegistry.hasMapper')
+
+    # Check that the sole and heel prims of the footprint shape follow the
+    # world translation of its Maya transform.  Non-negative values only, as
+    # the C++ test command would parse a leading minus as a flag.
+    def _assertFootPrintTranslation(self, shapePath, translation):
+        cmds.refresh()
+        cmds.mayaHydraCppTest(
+            shapePath, *[str(float(v)) for v in translation],
+            f='TestPathMapperRegistry.mappedChildrenWorldTranslation')
+
+    def _footPrintShapePaths(self):
+        return sorted(cmds.ls(type='MhFootPrint', long=True))
+
+    # Copy and paste a footprint (Ctrl+C, Ctrl+V) (HYDRA-1734).  While the
+    # paste import runs, the pasted node is added to the model with the
+    # original's DAG path, then Maya renames and groups it without a UFE
+    # notification.
+    def test_copyPaste(self):
+        with PluginLoaded('mayaHydraFootPrintNode'):
+            cmds.createNode('MhFootPrint')
+            cmds.refresh()
+            original = '|transform1|MhFootPrint1'
+
+            cmds.select('MhFootPrint1', replace=True)
+            mel.eval('cutCopyPaste "copy"')
+            mel.eval('cutCopyPaste "paste"')
+            cmds.refresh()
+            shapePaths = self._footPrintShapePaths()
+            self.assertEqual(2, len(shapePaths))
+            self.assertIn(original, shapePaths)
+            pasted = [p for p in shapePaths if p != original][0]
+            self.assertTrue(pasted.endswith('|pasted__transform1|pasted__MhFootPrint1'), pasted)
+            self._assertMapped(shapePaths)
+
+            # Each footprint follows its own transform.
+            cmds.move(5, 0, 0, pasted.rsplit('|', 1)[0], absolute=True)
+            cmds.move(0, 0, 3, 'transform1', absolute=True)
+            self._assertFootPrintTranslation(pasted, (5, 0, 0))
+            self._assertFootPrintTranslation(original, (0, 0, 3))
+
+    # Rename, reparent and duplicate a footprint: its path mapper must follow
+    # the new UFE path, including when an ancestor changes.
+    def test_renameAndReparent(self):
+        with PluginLoaded('mayaHydraFootPrintNode'):
+            cmds.createNode('MhFootPrint')
+            cmds.refresh()
+
+            def check(expectedPaths):
+                self.assertEqual(expectedPaths, self._footPrintShapePaths())
+                self._assertMapped(expectedPaths)
+
+            cmds.rename('MhFootPrint1', 'renamedShape')
+            cmds.group('transform1', name='footGroup')
+            cmds.rename('footGroup', 'renamedGroup')
+            check(['|renamedGroup|transform1|renamedShape'])
+
+            # Maya notifies this reparent before the DAG changes.
+            cmds.parent('transform1', world=True)
+            check(['|transform1|renamedShape'])
+
+            cmds.undo()
+            check(['|renamedGroup|transform1|renamedShape'])
+
+            # The duplicate is added to the model under a temporary name,
+            # then renamed.
+            cmds.duplicate('renamedGroup')
+            check(['|renamedGroup1|transform1|renamedShape',
+                   '|renamedGroup|transform1|renamedShape'])
 
     # Node names must match testFootPrintNotifications.cpp.
     def _setupNotificationsScene(self, displayAppearance):
