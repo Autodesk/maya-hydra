@@ -14,6 +14,7 @@
 # limitations under the License.
 #
 import ctypes
+import os
 
 import maya.api.OpenMaya as om
 import maya.api.OpenMayaUI as omui
@@ -30,9 +31,11 @@ class TestSkinnedMeshCachedPlayback(mtohUtils.MayaHydraBaseTestCase):
     """
     _file = __file__
 
-    def readProbes(self, view, probes):
+    def readProbes(self, view, probes, imageName=None):
         image = om.MImage()
         view.readColorBuffer(image, True)
+        if imageName:
+            image.writeToFile(os.path.join(self._testDir, imageName), "png")
         width, height = image.getSize()
         # MImage.pixels() is the address of width * height RGBA bytes.
         data = (ctypes.c_ubyte * (width * height * 4)).from_address(image.pixels())
@@ -94,29 +97,33 @@ class TestSkinnedMeshCachedPlayback(mtohUtils.MayaHydraBaseTestCase):
             x, y, _ = view.worldToView(om.MPoint(xWorld, 0.3, 0.3))
             return x, y
 
-        probes = [project(-2.5), project(2.5)]
+        # The rest pose, at x=0, is probed only to describe a failure.
+        probes = [project(-2.5), project(2.5), project(0.0)]
 
         cmds.currentTime(1)
         cmds.refresh(force=True)
         cmds.refresh(force=True)
-        frame1Old, frame1New = self.readProbes(view, probes)
+        frame1 = self.readProbes(view, probes, "skinnedMeshCachedPlayback_frame1.png")
 
         cmds.currentTime(10)
         cmds.refresh(force=True)
         cmds.refresh(force=True)
-        frame10Old, frame10New = self.readProbes(view, probes)
+        frame10 = self.readProbes(view, probes, "skinnedMeshCachedPlayback_frame10.png")
 
         def differs(a, b):
             return max(abs(int(p) - int(q)) for p, q in zip(a, b)) > 8
 
-        if not (differs(frame1Old, frame10Old) and differs(frame1New, frame10New)):
+        if not (differs(frame1[0], frame10[0]) and differs(frame1[1], frame10[1])):
+            cylinderRprims = [rprim for rprim in self.getVisibleIndex() if cylinder in rprim]
             self.fail(
                 "The skinned cylinder does not move from %s to %s between frames 1 "
                 "and 10: at %s the frames show %s and %s, at %s they show %s and "
-                "%s. %s"
-                % (probes[0], probes[1], probes[0], frame1Old, frame10Old,
-                   probes[1], frame1New, frame10New,
-                   self.describeMayaPlacement(cylinder, (1, 10))))
+                "%s, at the rest pose %s they show %s and %s. %s Visible rprims: %s. "
+                "The frames are in %s."
+                % (probes[0], probes[1], probes[0], frame1[0], frame10[0],
+                   probes[1], frame1[1], frame10[1], probes[2], frame1[2], frame10[2],
+                   self.describeMayaPlacement(cylinder, (1, 10)), cylinderRprims,
+                   self._testDir))
 
 
 if __name__ == '__main__':
