@@ -19,6 +19,9 @@
 //Flow viewport headers
 #include <flowViewport/API/renderViewData/fvpDataProducerSceneIndexDataBase.h>
 
+//MayaHydra headers
+#include <mayaHydraLib/mhMayaNodePathTracker.h>
+
 // UFE headers
 #include "ufeExtensions/Global.h"
 #include <ufe/hierarchy.h>
@@ -27,10 +30,7 @@
 #include <ufe/sceneNotification.h>
 #include <ufe/transform3d.h>
 
-// Maya headers
-#include <maya/MMessage.h>
-#include <maya/MObjectHandle.h>
-
+#include <memory>
 #include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -67,23 +67,13 @@ private:
     
     void SetupDCCNode();
     void SetupUfeObservation(const MDagPath& dagPath) ;
-    // Read _path again from the DCC node.
-    void ResyncPathFromDCCNode();
-    static void AfterImportCb(void* clientData);
 
     // Path to the scene item, if it was added as one
     std::optional<Ufe::Path> _path;
 
-    // To observe scene changes to the data producer scene item, if it exists
-    Ufe::Observer::Ptr       _ufeSceneChangesHandler;
-
-    // The DCC node shape, to read _path again after a file import: while Maya
-    // imports nodes, e.g. on paste, a node can be added to the model with the
-    // DAG path of another node, then renamed without a UFE notification.
-    MObjectHandle            _dccNodeHandle;
-    MCallbackId              _afterImportCbId {0};
-
-    class UfeSceneChangesHandler;
+    // Keeps _path on the UFE path of the data producer scene item, if it
+    // exists, through renames, reparents and file operations.
+    std::unique_ptr<MAYAHYDRA_NS::MayaNodePathTracker> _pathTracker;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

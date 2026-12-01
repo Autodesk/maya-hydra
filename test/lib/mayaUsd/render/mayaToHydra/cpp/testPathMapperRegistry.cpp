@@ -123,8 +123,6 @@ TEST(TestPathMapperRegistry, testRegistry)
     }
 }
 
-// The default render description node is mapped while any registry has its scene index: a
-// render override, or a batch render. The registries share the path mapper registration.
 // Testing argument: a UFE path string.  A path mapper is registered for it
 // (the fallback mapper does not count).
 TEST(TestPathMapperRegistry, hasMapper)
@@ -172,6 +170,8 @@ TEST(TestPathMapperRegistry, mappedChildrenWorldTranslation)
     }
 }
 
+// The default render description node is mapped while any registry has its scene index: a
+// render override, or a batch render. The registries share the path mapper registration.
 TEST(TestPathMapperRegistry, renderDescriptionMapperRegistered)
 {
     ASSERT_TRUE(Fvp::PathMapperRegistry::Instance().HasMapper(UsdDefaultRenderDescriptionNodePath()));

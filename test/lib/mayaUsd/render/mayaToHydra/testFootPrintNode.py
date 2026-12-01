@@ -22,7 +22,10 @@ import mtohUtils
 import mayaUtils
 import rendererUtils
 import maya.mel as mel
+import os
 import platform
+import shutil
+import tempfile
 import unittest
 from testUtils import PluginLoaded
 
@@ -592,6 +595,50 @@ class TestFootPrintNode(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUtils
             cmds.duplicate('renamedGroup')
             check(['|renamedGroup1|transform1|renamedShape',
                    '|renamedGroup|transform1|renamedShape'])
+
+    # Reference a file holding a footprint.  Maya adds the referenced node to
+    # the model with its path before the namespace is applied, then renames it
+    # without a UFE notification or a file import.  Each footprint must be
+    # mapped on its final path and follow its own transform, with and without
+    # a name clash with a node of the scene.
+    def test_reference(self):
+        with PluginLoaded('mayaHydraFootPrintNode'):
+            tmpDir = tempfile.mkdtemp(prefix='testFootPrintNode_')
+            try:
+                srcFile = os.path.join(tmpDir, 'footPrint.ma')
+                cmds.createNode('MhFootPrint')
+                cmds.file(rename=srcFile)
+                cmds.file(save=True, type='mayaAscii', force=True)
+                cmds.file(new=True, force=True)
+
+                # No clash: the scene has no node of that name.
+                cmds.file(srcFile, reference=True, namespace='refA')
+                refA = '|refA:transform1|refA:MhFootPrint1'
+                cmds.refresh()
+                self.assertEqual([refA], self._footPrintShapePaths())
+                self._assertMapped([refA])
+
+                # Clash: the referenced node is first added with the path of
+                # the scene's footprint.
+                cmds.createNode('MhFootPrint')
+                local = '|transform1|MhFootPrint1'
+                cmds.file(srcFile, reference=True, namespace='refB')
+                refB = '|refB:transform1|refB:MhFootPrint1'
+                cmds.refresh()
+                shapePaths = [refA, refB, local]
+                self.assertEqual(sorted(shapePaths), self._footPrintShapePaths())
+                self._assertMapped(shapePaths)
+
+                # Each footprint follows its own transform.
+                cmds.move(5, 0, 0, 'refA:transform1', absolute=True)
+                cmds.move(0, 0, 3, 'refB:transform1', absolute=True)
+                cmds.move(0, 2, 0, 'transform1', absolute=True)
+                self._assertFootPrintTranslation(refA, (5, 0, 0))
+                self._assertFootPrintTranslation(refB, (0, 0, 3))
+                self._assertFootPrintTranslation(local, (0, 2, 0))
+            finally:
+                cmds.file(new=True, force=True)
+                shutil.rmtree(tmpDir, ignore_errors=True)
 
     # Node names must match testFootPrintNotifications.cpp.
     def _setupNotificationsScene(self, displayAppearance):
