@@ -39,7 +39,14 @@ class TestSkinnedMeshCachedPlayback(mtohUtils.MayaHydraBaseTestCase):
         width, height = image.getSize()
         # MImage.pixels() is the address of width * height RGBA bytes.
         data = (ctypes.c_ubyte * (width * height * 4)).from_address(image.pixels())
-        return [tuple(data[(y * width + x) * 4:(y * width + x) * 4 + 3]) for x, y in probes]
+        # The color buffer can be smaller than the port worldToView measures in
+        # (it is on Linux and macOS), so scale the probes to the image.
+        pixels = []
+        for x, y in probes:
+            x = min(width - 1, x * width // view.portWidth())
+            y = min(height - 1, y * height // view.portHeight())
+            pixels.append(tuple(data[(y * width + x) * 4:(y * width + x) * 4 + 3]))
+        return pixels
 
     def describeMayaPlacement(self, node, frames):
         def rounded(values):
@@ -119,11 +126,11 @@ class TestSkinnedMeshCachedPlayback(mtohUtils.MayaHydraBaseTestCase):
                 "The skinned cylinder does not move from %s to %s between frames 1 "
                 "and 10: at %s the frames show %s and %s, at %s they show %s and "
                 "%s, at the rest pose %s they show %s and %s. %s Visible rprims: %s. "
-                "The frames are in %s."
+                "The port is %dx%d. The frames are in %s."
                 % (probes[0], probes[1], probes[0], frame1[0], frame10[0],
                    probes[1], frame1[1], frame10[1], probes[2], frame1[2], frame10[2],
                    self.describeMayaPlacement(cylinder, (1, 10)), cylinderRprims,
-                   self._testDir))
+                   view.portWidth(), view.portHeight(), self._testDir))
 
 
 if __name__ == '__main__':

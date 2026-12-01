@@ -246,6 +246,10 @@ class TestRenderThreadOverlap(mtohUtils.MayaHydraBaseTestCase):
             width, height = image.getSize()
             # MImage.pixels() is the address of width * height RGBA bytes.
             data = (ctypes.c_ubyte * (width * height * 4)).from_address(image.pixels())
+            # The color buffer can be smaller than the port worldToView measures
+            # in (it is on Linux and macOS), so scale the probe to the image.
+            x = min(width - 1, x * width // view.portWidth())
+            y = min(height - 1, y * height // view.portHeight())
             offset = (y * width + x) * 4
             return tuple(data[offset:offset + 3])
 
