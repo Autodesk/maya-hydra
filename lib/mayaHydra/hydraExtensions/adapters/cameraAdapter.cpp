@@ -24,6 +24,7 @@
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
 
 #include <pxr/base/gf/interval.h>
+#include <pxr/base/tf/scoped.h>
 #include <pxr/imaging/hd/camera.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/changeTracker.h>
@@ -234,13 +235,17 @@ void MayaHydraCameraAdapter::CreateCallbacks()
             TF_UNUSED(transformNode);
             TF_UNUSED(modified);
             auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
+            // Maya fires this callback when it evaluates a changed world matrix, which can happen
+            // inside _ComputeTransform(), i.e. while Hydra syncs this camera (HYDRA-2738). The
+            // matrix being read is then the new one, and dirtying the prim during the sync is
+            // both redundant and unsafe.
+            if (adapter->_computingTransform) {
+                return;
+            }
             adapter->InvalidateTransform();
-            // Tumbling moves the world matrix without touching the fStop / focusDistance
-            // plugs, so the transform locator alone would leave DOF state stale.
-            MayaHydra::DirtyNotifier(adapter)
-                .dirtyTransform()
-                .dirtyCameraParams()
-                .dirtyPrimvars();
+            // The camera params and primvars come from camera shape plugs, not from the world
+            // matrix: moving the camera only changes its transform.
+            MayaHydra::DirtyNotifier(adapter).dirtyTransform();
         },
         reinterpret_cast<void*>(this),
         &status);
@@ -267,6 +272,10 @@ VtValue MayaHydraCameraAdapter::Get(const TfToken& key) { return MayaHydraShapeA
 
 GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {
+    // Reading the matrix below can make Maya evaluate it and fire the world-matrix-modified
+    // callback synchronously, see CreateCallbacks(). Restored on every return path.
+    const TfScopedVar<bool> computingScope(_computingTransform, true);
+
     // VP2 removes the camera transform's own scale from the view matrix, so scaling that
     // transform does not change the image. Remove it here too, or the camera prim's view matrix
     // squeezes the image and no longer matches the pick, which uses VP2's view matrix.
