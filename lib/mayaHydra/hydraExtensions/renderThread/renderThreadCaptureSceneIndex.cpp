@@ -59,6 +59,7 @@
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/pathExpression.h>
+#include <pxr/usd/usdLux/tokens.h>
 
 #include <algorithm>
 #include <chrono>
@@ -370,6 +371,21 @@ HdContainerDataSourceHandle _Recopy(
     return HdRetainedContainerDataSource::New(outNames.size(), outNames.data(), values.data());
 }
 
+// The light params a renderer may ask GetLightParamValue for, under their Hydra names
+// (Storm) and their UsdLux "inputs:" names (HdArnold).
+const TfTokenVector& _LightParamNames()
+{
+    static const TfTokenVector names = [] {
+        TfTokenVector result = HdLightTokens->allTokens;
+        for (const TfToken& name : HdLightTokens->allTokens) {
+            result.emplace_back("inputs:" + name.GetString());
+        }
+        result.push_back(UsdLuxTokens->treatAsPoint);
+        return result;
+    }();
+    return names;
+}
+
 // A prim-level schema FindUnlistedNames probes for, with the names its container
 // is expected to list, or null where they vary (primvars, material networks).
 struct _ProbedSchema
@@ -385,7 +401,7 @@ const std::vector<_ProbedSchema>& _ProbedSchemas()
         { HdMeshSchema::GetSchemaToken(), &HdMeshSchemaTokens->allTokens },
         { HdBasisCurvesSchema::GetSchemaToken(), &HdBasisCurvesSchemaTokens->allTokens },
         { HdCameraSchema::GetSchemaToken(), &HdCameraSchemaTokens->allTokens },
-        { HdLightSchema::GetSchemaToken(), &HdLightTokens->allTokens },
+        { HdLightSchema::GetSchemaToken(), &_LightParamNames() },
         { HdVisibilitySchema::GetSchemaToken(), &HdVisibilitySchemaTokens->allTokens },
         { HdPurposeSchema::GetSchemaToken(), &HdPurposeSchemaTokens->allTokens },
         { HdExtentSchema::GetSchemaToken(), &HdExtentSchemaTokens->allTokens },
@@ -420,11 +436,11 @@ bool _Serves(const HdDataSourceBaseHandle& ds)
 }
 
 // UsdImaging's light container lists only a few of the params it serves; the others
-// are there for GetLightParamValue, which Storm reads. The copy keeps them too.
+// are there for GetLightParamValue. The copy keeps them too.
 HdContainerDataSourceHandle _CopyLight(const HdContainerDataSourceHandle& light)
 {
     TfTokenVector names = light->GetNames();
-    for (const TfToken& name : HdLightTokens->allTokens) {
+    for (const TfToken& name : _LightParamNames()) {
         if (std::find(names.begin(), names.end(), name) == names.end()
             && _Serves(light->Get(name))) {
             names.push_back(name);
