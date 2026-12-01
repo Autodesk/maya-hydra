@@ -20,6 +20,8 @@
 
 #include <pxr/base/tf/diagnostic.h>
 
+#include <ufe/pathString.h>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace MAYAHYDRA_NS_DEF {
@@ -30,7 +32,7 @@ MayaNodePathMapperRegistration::MayaNodePathMapperRegistration(
     : _sceneIndexPathPrefix(sceneIndexPathPrefix)
     , _tracker(dagNode, [this](const Ufe::Path& appPath) { _Register(appPath); })
 {
-    // May fail while Maya reads a file: retried when the path is read again.
+    // Empty while Maya reads a file: registered when the path is read.
     _Register(_tracker.GetPath());
 }
 
@@ -38,25 +40,27 @@ MayaNodePathMapperRegistration::~MayaNodePathMapperRegistration() { _Unregister(
 
 void MayaNodePathMapperRegistration::_Register(const Ufe::Path& appPath)
 {
-    if (_registered && appPath == _appPath) {
+    _Unregister();
+    if (appPath.empty()) {
         return;
     }
-
-    _Unregister();
-    _appPath = appPath;
     // The prefix path mapper holds the application path prefix, so a new
-    // path needs a new mapper.
-    _registered = !_appPath.empty()
-        && Fvp::PathMapperRegistry::Instance().Register(
-            _appPath, std::make_shared<Fvp::PrefixPathMapper>(_appPath, _sceneIndexPathPrefix));
-    _tracker.SetUncertain(!_registered);
+    // path needs a new mapper.  The path is final and the node's own: a
+    // failure is an error.
+    if (!Fvp::PathMapperRegistry::Instance().Register(
+            appPath, std::make_shared<Fvp::PrefixPathMapper>(appPath, _sceneIndexPathPrefix))) {
+        TF_CODING_ERROR(
+            "Cannot register a path mapper for %s.", Ufe::PathString::string(appPath).c_str());
+        return;
+    }
+    _appPath = appPath;
 }
 
 void MayaNodePathMapperRegistration::_Unregister()
 {
-    if (_registered) {
+    if (!_appPath.empty()) {
         TF_VERIFY(Fvp::PathMapperRegistry::Instance().Unregister(_appPath));
-        _registered = false;
+        _appPath = Ufe::Path();
     }
 }
 

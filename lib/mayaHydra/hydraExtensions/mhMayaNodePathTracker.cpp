@@ -18,6 +18,7 @@
 #include <ufeExtensions/Global.h>
 
 #include <maya/MDagPath.h>
+#include <maya/MFileIO.h>
 #include <maya/MMessage.h>
 #include <maya/MSceneMessage.h>
 #include <maya/MStatus.h>
@@ -37,40 +38,43 @@
 namespace MAYAHYDRA_NS_DEF {
 
 // State shared by all trackers: the UFE scene observer, the scene message
-// callbacks, and the trackers indexed by path.  Created with the first
-// tracker, destroyed with the last one.
-class MayaNodePathTracker::Hub
+// callbacks, and the trackers indexed by path.  Owned by the trackers: created
+// with the first one, destroyed with the last one.
+class MayaNodePathTracker::Hub : public std::enable_shared_from_this<Hub>
 {
 public:
-    static Hub* Find() { return _Instance(); }
-
-    static void Add(MayaNodePathTracker& tracker)
+    // The current hub, or a new one.
+    static std::shared_ptr<Hub> Acquire()
     {
-        auto& instance = _Instance();
-        if (!instance) {
-            instance = new Hub;
+        auto hub = _Instance().lock();
+        if (!hub) {
+            hub = std::shared_ptr<Hub>(new Hub);
+            hub->_Connect();
+            _Instance() = hub;
         }
-        instance->_trackers.insert(&tracker);
-        instance->_Index(tracker);
-        // Its path can be temporary if a file operation is in progress.
-        instance->_pending.insert(&tracker);
+        return hub;
     }
 
-    static void Remove(MayaNodePathTracker& tracker)
+    void Add(MayaNodePathTracker& tracker)
     {
-        auto& instance = _Instance();
-        if (!instance) {
+        _trackers.insert(&tracker);
+        if (MFileIO::isReadingFile()) {
+            // The node's DAG path can be temporary: read it after the file
+            // operation.
+            _pending.insert(&tracker);
             return;
         }
-        instance->_trackers.erase(&tracker);
-        instance->_pending.erase(&tracker);
-        instance->_Unindex(tracker, tracker._path);
-        // Not while dispatching: the observer or callback running now
-        // belongs to the hub.  The hub is then kept for the next tracker.
-        if (instance->_trackers.empty() && instance->_dispatchDepth == 0) {
-            delete instance;
-            instance = nullptr;
-        }
+        // In case a file operation ended without the expected callback.
+        _ReadPendingPaths();
+        tracker._path = tracker._ReadDagPath();
+        _Index(tracker);
+    }
+
+    void Remove(MayaNodePathTracker& tracker)
+    {
+        _trackers.erase(&tracker);
+        _pending.erase(&tracker);
+        _Unindex(tracker, tracker._path);
     }
 
     void Reindex(MayaNodePathTracker& tracker, const Ufe::Path& oldPath)
@@ -78,8 +82,6 @@ public:
         _Unindex(tracker, oldPath);
         _Index(tracker);
     }
-
-    void SetPending(MayaNodePathTracker& tracker) { _pending.insert(&tracker); }
 
     ~Hub()
     {
@@ -92,21 +94,28 @@ public:
         for (const auto id : _callbackIds) {
             CHECK_MSTATUS(MMessage::removeCallback(id));
         }
-        Ufe::Scene::instance().removeObserver(_observer);
+        if (_observer) {
+            Ufe::Scene::instance().removeObserver(_observer);
+        }
     }
 
 private:
     class Observer : public Ufe::Observer
     {
     public:
+        explicit Observer(const std::weak_ptr<Hub>& hub)
+            : _hub(hub)
+        {
+        }
+
         void operator()(const Ufe::Notification& notification) override
         {
-            auto* hub = Hub::Find();
+            // Keep the hub alive while it dispatches.
+            const auto hub = _hub.lock();
             if (!hub) {
                 return;
             }
             const auto& sceneChanged = notification.staticCast<Ufe::SceneChanged>();
-            ++hub->_dispatchDepth;
             if (Ufe::SceneChanged::SceneCompositeNotification == sceneChanged.opType()) {
                 const auto& composite
                     = notification.staticCast<Ufe::SceneCompositeNotification>();
@@ -116,26 +125,32 @@ private:
             } else {
                 hub->_HandleOp(sceneChanged);
             }
-            --hub->_dispatchDepth;
         }
+
+    private:
+        const std::weak_ptr<Hub> _hub;
     };
 
-    Hub()
-        : _observer(std::make_shared<Observer>())
+    Hub() = default;
+
+    // Not in the constructor: needs weak_from_this().
+    void _Connect()
     {
+        _observer = std::make_shared<Observer>(weak_from_this());
         Ufe::Scene::instance().addObserver(_observer);
 
         // The file operations during which Maya adds nodes to the model with
-        // a temporary DAG path.
+        // a temporary DAG path.  Nested operations, e.g. the load of a nested
+        // reference, also call them: the paths are read when Maya no longer
+        // reads a file.
         for (const auto message : std::initializer_list<MSceneMessage::Message> {
                  MSceneMessage::kAfterImport,
                  MSceneMessage::kAfterCreateReference,
                  MSceneMessage::kAfterLoadReference,
-                 MSceneMessage::kAfterImportReference,
                  MSceneMessage::kAfterOpen }) {
             MStatus    status;
             const auto id
-                = MSceneMessage::addCallback(message, &Hub::_FileOperationDoneCb, nullptr, &status);
+                = MSceneMessage::addCallback(message, &Hub::_FileOperationDoneCb, this, &status);
             if (_Succeeded(status)) {
                 _callbackIds.push_back(id);
             }
@@ -148,7 +163,7 @@ private:
         }
     }
 
-    // A plain bool: no static destructor (see _Instance()).
+    // A plain bool: no static destructor.
     static bool& _MayaExiting()
     {
         static bool exiting = false;
@@ -164,13 +179,13 @@ private:
         return status == MS::kSuccess;
     }
 
-    // A plain pointer, on purpose: the hub must not have a static
-    // destructor.  At exit, the statics of this library are destroyed before
-    // those of flowViewport, which can still hold data producers, and so
-    // trackers.  The hub is deleted with its last tracker.
-    static Hub*& _Instance()
+    // Only finds the current hub, for a new tracker: the trackers own it, and
+    // nothing else uses this static.  At exit, the statics of this library
+    // are destroyed before those of flowViewport, which can still hold data
+    // producers, and so trackers.
+    static std::weak_ptr<Hub>& _Instance()
     {
-        static Hub* instance = nullptr;
+        static std::weak_ptr<Hub> instance;
         return instance;
     }
 
@@ -218,64 +233,44 @@ private:
         }
         // The keys at or under oldPrefix share its string prefix.  The range
         // can also hold siblings with a longer name, e.g. |a1 for |a.
+        // Trackers waiting for a file operation to end are not indexed.
         const std::string                 key = _Key(oldPrefix);
-        std::vector<MayaNodePathTracker*> certain;
-        std::vector<MayaNodePathTracker*> uncertain;
+        std::vector<MayaNodePathTracker*> changed;
         for (auto it = _byPath.lower_bound(key);
              it != _byPath.end() && it->first.compare(0, key.size(), key) == 0;
              ++it) {
-            auto* tracker = it->second;
-            if (tracker->_path.startsWith(oldPrefix)) {
-                (tracker->_uncertain ? uncertain : certain).push_back(tracker);
+            if (it->second->_path.startsWith(oldPrefix)) {
+                changed.push_back(it->second);
             }
         }
-        // Certain trackers first, so that they vacate their old path before an
-        // uncertain tracker, which can be stale on it, resynchronizes.
-        for (auto* tracker : certain) {
+        for (auto* tracker : changed) {
             if (_IsAlive(tracker)) {
-                tracker->_SetPath(tracker->_path.reparent(oldPrefix, newPrefix), false);
-            }
-        }
-        // An uncertain path may not be the node's own: do not follow the
-        // notification.
-        for (auto* tracker : uncertain) {
-            if (_IsAlive(tracker)) {
-                tracker->_Resync(true);
+                tracker->_SetPath(tracker->_path.reparent(oldPrefix, newPrefix));
             }
         }
     }
 
-    static void _FileOperationDoneCb(void* /* clientData */)
+    static void _FileOperationDoneCb(void* clientData)
     {
-        auto* hub = Find();
-        if (!hub) {
+        // The callbacks are removed with the hub.  Keep it alive while it
+        // dispatches.
+        const auto hub = static_cast<Hub*>(clientData)->shared_from_this();
+        if (!MFileIO::isReadingFile()) {
+            hub->_ReadPendingPaths();
+        }
+    }
+
+    // Read the paths of the trackers added during file operations.
+    void _ReadPendingPaths()
+    {
+        if (_pending.empty()) {
             return;
         }
-        ++hub->_dispatchDepth;
-        hub->_FileOperationDone();
-        --hub->_dispatchDepth;
-    }
-
-    void _FileOperationDone()
-    {
-        // Uncertain trackers mark themselves pending again.
-        std::vector<MayaNodePathTracker*> certain;
-        std::vector<MayaNodePathTracker*> uncertain;
-        for (auto* tracker : _pending) {
-            (tracker->_uncertain ? uncertain : certain).push_back(tracker);
-        }
+        std::vector<MayaNodePathTracker*> pending(_pending.begin(), _pending.end());
         _pending.clear();
-        for (auto* tracker : certain) {
+        for (auto* tracker : pending) {
             if (_IsAlive(tracker)) {
-                tracker->_Resync(false);
-            }
-        }
-        for (auto* tracker : uncertain) {
-            if (_IsAlive(tracker)) {
-                tracker->_Resync(true);
-                if (_IsAlive(tracker) && tracker->_uncertain) {
-                    _pending.insert(tracker);
-                }
+                tracker->_SetPath(tracker->_ReadDagPath());
             }
         }
     }
@@ -285,30 +280,19 @@ private:
 
     std::unordered_set<MayaNodePathTracker*>         _trackers;
     std::multimap<std::string, MayaNodePathTracker*> _byPath;
-    // Created since the previous file operation, or uncertain.
+    // Added during file operations, path not read yet.
     std::unordered_set<MayaNodePathTracker*> _pending;
-    int                                      _dispatchDepth { 0 };
 };
 
 MayaNodePathTracker::MayaNodePathTracker(const MObject& dagNode, PathChangedFn pathChanged)
     : _node(dagNode)
     , _pathChanged(std::move(pathChanged))
-    , _path(_ReadDagPath())
+    , _hub(Hub::Acquire())
 {
-    Hub::Add(*this);
+    _hub->Add(*this);
 }
 
-MayaNodePathTracker::~MayaNodePathTracker() { Hub::Remove(*this); }
-
-void MayaNodePathTracker::SetUncertain(bool uncertain)
-{
-    _uncertain = uncertain;
-    if (uncertain) {
-        if (auto* hub = Hub::Find()) {
-            hub->SetPending(*this);
-        }
-    }
-}
+MayaNodePathTracker::~MayaNodePathTracker() { _hub->Remove(*this); }
 
 Ufe::Path MayaNodePathTracker::_ReadDagPath() const
 {
@@ -322,25 +306,14 @@ Ufe::Path MayaNodePathTracker::_ReadDagPath() const
     return Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
 }
 
-void MayaNodePathTracker::_Resync(bool force)
-{
-    const auto dagPath = _ReadDagPath();
-    _SetPath(dagPath.empty() ? _path : dagPath, force);
-}
-
-void MayaNodePathTracker::_SetPath(const Ufe::Path& path, bool force)
+void MayaNodePathTracker::_SetPath(const Ufe::Path& path)
 {
     if (path == _path) {
-        if (force && _pathChanged) {
-            _pathChanged(_path);
-        }
         return;
     }
     const Ufe::Path oldPath = _path;
     _path = path;
-    if (auto* hub = Hub::Find()) {
-        hub->Reindex(*this, oldPath);
-    }
+    _hub->Reindex(*this, oldPath);
     if (_pathChanged) {
         _pathChanged(_path);
     }

@@ -596,6 +596,56 @@ class TestFootPrintNode(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUtils
             check(['|renamedGroup1|transform1|renamedShape',
                    '|renamedGroup|transform1|renamedShape'])
 
+    # Check that the footprint shape is selected, mapped and highlighted.
+    def _assertHighlighted(self, shapePath):
+        self.assertEqual([shapePath], cmds.ls(selection=True, long=True))
+        cmds.refresh()
+        cmds.mayaHydraCppTest(shapePath, f='TestPathMapperRegistry.mappedFullySelected')
+
+    # Reparent a DAG node without changing the selection, unlike the parent
+    # and group commands.
+    def _reparent(self, child, parent=None):
+        sel = om.MSelectionList()
+        sel.add(child)
+        if parent:
+            sel.add(parent)
+        modifier = om.MDagModifier()
+        modifier.reparentNode(sel.getDependNode(0),
+                              sel.getDependNode(1) if parent else om.MObject.kNullObj)
+        modifier.doIt()
+
+    # A selected footprint stays highlighted when its path changes, and a
+    # pasted footprint is highlighted when selected.
+    def test_selectionAfterPathChange(self):
+        with PluginLoaded('mayaHydraFootPrintNode'):
+            cmds.createNode('MhFootPrint')
+            cmds.group(empty=True, name='footGroup')
+            cmds.select('MhFootPrint1', replace=True)
+            self._assertHighlighted('|transform1|MhFootPrint1')
+
+            cmds.rename('MhFootPrint1', 'renamedShape')
+            self._assertHighlighted('|transform1|renamedShape')
+
+            self._reparent('transform1', 'footGroup')
+            self._assertHighlighted('|footGroup|transform1|renamedShape')
+
+            cmds.rename('footGroup', 'renamedGroup')
+            self._assertHighlighted('|renamedGroup|transform1|renamedShape')
+
+            self._reparent('|renamedGroup|transform1')
+            self._assertHighlighted('|transform1|renamedShape')
+
+            # Paste while the original is selected.
+            original = '|transform1|renamedShape'
+            mel.eval('cutCopyPaste "copy"')
+            mel.eval('cutCopyPaste "paste"')
+            pasted = [p for p in self._footPrintShapePaths() if p != original]
+            self.assertEqual(1, len(pasted), self._footPrintShapePaths())
+            cmds.select(pasted[0], replace=True)
+            self._assertHighlighted(pasted[0])
+            cmds.select(original, replace=True)
+            self._assertHighlighted(original)
+
     # Reference a file holding a footprint.  Maya adds the referenced node to
     # the model with its path before the namespace is applied, then renames it
     # without a UFE notification or a file import.  Each footprint must be

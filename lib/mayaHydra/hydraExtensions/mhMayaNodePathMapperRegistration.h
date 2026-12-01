@@ -37,11 +37,8 @@ namespace MAYAHYDRA_NS_DEF {
 ///
 /// The registration is keyed by the node's UFE path, which can change after
 /// the node is added to the model: it follows the path given by a
-/// MayaNodePathTracker.
-///
-/// A failed registration, e.g. because the path is temporarily that of
-/// another node while Maya reads a file, is not an error: the path is marked
-/// uncertain and the registration is retried when the path is read again.
+/// MayaNodePathTracker.  If the node is added while Maya reads a file, the
+/// registration is made once the file operation is over.
 ///
 /// An instanced node is mapped through one of its DAG paths only.
 /// Main thread only.
@@ -63,11 +60,8 @@ public:
     MayaNodePathMapperRegistration(const MayaNodePathMapperRegistration&) = delete;
     MayaNodePathMapperRegistration& operator=(const MayaNodePathMapperRegistration&) = delete;
 
-    //! The UFE path of the last registration attempt, registered or not.
+    //! The registered UFE path; empty if not registered.
     const Ufe::Path& GetAppPath() const { return _appPath; }
-
-    //! True if the path mapper is registered for GetAppPath().
-    bool IsRegistered() const { return _registered; }
 
 private:
     void _Register(const Ufe::Path& appPath);
@@ -75,7 +69,6 @@ private:
 
     const PXR_NS::SdfPath _sceneIndexPathPrefix;
     Ufe::Path             _appPath;
-    bool                  _registered { false };
     // Last: its callback uses the members above.
     MayaNodePathTracker _tracker;
 };

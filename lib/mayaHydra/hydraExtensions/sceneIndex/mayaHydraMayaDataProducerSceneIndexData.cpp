@@ -84,13 +84,17 @@ void MayaDataProducerSceneIndexData::SetupDCCNode()
 
 void MayaDataProducerSceneIndexData::SetupUfeObservation(const MDagPath& dagPath)
 {
-    // Track the shape node.
-    _pathTracker = std::make_unique<MAYAHYDRA_NS::MayaNodePathTracker>(
-        dagPath.node(), [this](const Ufe::Path& newPath) { _path = newPath; });
-    _path = _pathTracker->GetPath();
-    if (_path->empty()) {
-        _path = Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
-    }
+    // Track the shape node.  No path while Maya reads a file: the transform
+    // and visibility are read once the file operation is over.
+    const auto setPath = [this](const Ufe::Path& path) {
+        if (path.empty()) {
+            _path.reset();
+        } else {
+            _path = path;
+        }
+    };
+    _pathTracker = std::make_unique<MAYAHYDRA_NS::MayaNodePathTracker>(dagPath.node(), setPath);
+    setPath(_pathTracker->GetPath());
 
     // Note : while we currently use a query-based approach to update the transform and visibility,
     // we could also move to a UFE notifications-based approach if necessary. In this case, we would

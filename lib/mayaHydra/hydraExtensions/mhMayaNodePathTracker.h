@@ -24,6 +24,7 @@
 #include <ufe/path.h>
 
 #include <functional>
+#include <memory>
 
 namespace MAYAHYDRA_NS_DEF {
 
@@ -40,13 +41,13 @@ namespace MAYAHYDRA_NS_DEF {
 ///   Maya reads a file, it adds nodes to the model with a temporary DAG path:
 ///   the path of the node a pasted node was copied from, or the path before
 ///   the reference namespace is applied.  It then renames them without a UFE
-///   notification.  After the file operation, the path of the nodes tracked
-///   since the previous file operation is read again from the DAG.
+///   notification.  A tracker created while Maya reads a file has no path
+///   until the file operation is over: it then reads its path from the DAG.
 ///
 /// All trackers share one UFE scene observer and one set of scene message
 /// callbacks.  A path change visits only the trackers at or under the changed
-/// path, and a file operation only the trackers created since the previous
-/// one, so the cost does not grow with the number of tracked nodes.
+/// path, and a file operation only the trackers created during it, so the
+/// cost does not grow with the number of tracked nodes.
 ///
 /// An instanced node is tracked through one of its DAG paths only.
 /// Main thread only.
@@ -54,12 +55,13 @@ namespace MAYAHYDRA_NS_DEF {
 class MayaNodePathTracker
 {
 public:
-    //! Called with the new path when the tracked path changes, and on every
-    //! resynchronization while the path is uncertain (see SetUncertain()).
+    //! Called with the new path when the tracked path changes, including when
+    //! the path is first read after a file operation.
     using PathChangedFn = std::function<void(const Ufe::Path& newPath)>;
 
-    //! Track dagNode, from its current DAG path.  pathChanged is not called
-    //! for this initial path: read it with GetPath().
+    //! Track dagNode.  Its path is read from the DAG now, or after the file
+    //! operation if Maya is reading a file.  pathChanged is not called for a
+    //! path read now: read it with GetPath().
     MAYAHYDRALIB_API
     MayaNodePathTracker(const MObject& dagNode, PathChangedFn pathChanged);
 
@@ -69,17 +71,9 @@ public:
     MayaNodePathTracker(const MayaNodePathTracker&) = delete;
     MayaNodePathTracker& operator=(const MayaNodePathTracker&) = delete;
 
-    //! The tracked path; empty if the node had no DAG path when last read.
+    //! The tracked path; empty while a file operation that added the node is
+    //! in progress, or if the node had no DAG path when last read.
     const Ufe::Path& GetPath() const { return _path; }
-
-    //! An uncertain path may be wrong, e.g. a registration keyed by it
-    //! failed because another node owns it.  While uncertain, the path is read
-    //! again from the DAG, instead of following the notification, on the next
-    //! path change at or above it, and after every file operation.
-    MAYAHYDRALIB_API
-    void SetUncertain(bool uncertain);
-
-    bool IsUncertain() const { return _uncertain; }
 
 private:
     class Hub;
@@ -87,17 +81,14 @@ private:
     // The node's path from the DAG, empty if it has none.
     Ufe::Path _ReadDagPath() const;
 
-    // Read the path from the DAG again, keeping the current one if the node
-    // has no DAG path.  See _SetPath() for force.
-    void _Resync(bool force);
-
-    // Set the path and call _pathChanged if it changed, or if force is true.
-    void _SetPath(const Ufe::Path& path, bool force);
+    // Set the path, and call _pathChanged if it changed.
+    void _SetPath(const Ufe::Path& path);
 
     const MObjectHandle _node;
     const PathChangedFn _pathChanged;
     Ufe::Path           _path;
-    bool                _uncertain { false };
+    // Shared by all trackers, deleted with the last one.
+    std::shared_ptr<Hub> _hub;
 };
 
 } // namespace MAYAHYDRA_NS_DEF

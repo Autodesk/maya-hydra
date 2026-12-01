@@ -170,6 +170,24 @@ TEST(TestPathMapperRegistry, mappedChildrenWorldTranslation)
     }
 }
 
+// Testing argument: a UFE path string.  The path is mapped, and the scene
+// index prim it maps to is fully selected, i.e. highlighted.
+TEST(TestPathMapperRegistry, mappedFullySelected)
+{
+    auto [argc, argv] = getTestingArgs();
+    ASSERT_EQ(argc, 1);
+    const auto appPath = Ufe::PathString::path(argv[0]);
+    ASSERT_TRUE(Fvp::PathMapperRegistry::Instance().HasMapper(appPath)) << argv[0];
+    const SdfPath primPath = Fvp::sceneIndexPath(appPath);
+    ASSERT_FALSE(primPath.IsEmpty()) << argv[0];
+
+    const auto& sceneIndices = GetTerminalSceneIndices();
+    ASSERT_FALSE(sceneIndices.empty());
+    const auto snSi = findSelectionSceneIndexInTree(sceneIndices.front());
+    ASSERT_TRUE(snSi);
+    EXPECT_TRUE(snSi->IsFullySelected(primPath)) << argv[0] << " -> " << primPath.GetText();
+}
+
 // The default render description node is mapped while any registry has its scene index: a
 // render override, or a batch render. The registries share the path mapper registration.
 TEST(TestPathMapperRegistry, renderDescriptionMapperRegistered)
