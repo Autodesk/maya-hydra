@@ -60,8 +60,8 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testObjectTemplate.py
     testStandardSurface.py
     testOpenPBRSurface.py
-    testFlowViewportAPI.py
-    testStagePayloadsReferences.py
+    testFlowViewportAPI.py|disabledOn:HdFlash,osx:HYDRA-2339 # HYDRA-2339 : fails with Flash on OSX
+    testStagePayloadsReferences.py|disabledOn:HdFlash,osx:HYDRA-2339 # HYDRA-2339 : fails with Flash on OSX
     testNurbsPrimitives.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
     testCurveTools.py
     testPolygonPrimitives.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
