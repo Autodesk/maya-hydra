@@ -78,10 +78,10 @@ class TestUnloadedPayloadBounds(mtohUtils.MayaHydraBaseTestCase):
     def assertBoundsHidden(self, usdPath):
         self.assertBoundsCount(usdPath, 0)
 
-    def test_ThrowingInputDataSource(self):
-        # Loading a payload can make UsdImaging data sources throw while they are read from
-        # notifications, which crashed Maya. The scene index is tested standalone.
-        cmds.mayaHydraCppTest(f="UnloadedPayloadBounds.throwingInputDataSource")
+    def test_DeferredInputReads(self):
+        # Loading a payload can make UsdImaging data sources throw when read from notifications,
+        # which crashed Maya, so the boxes only read the input on update. Tested standalone.
+        cmds.mayaHydraCppTest(f="UnloadedPayloadBounds.deferredInputReads")
 
     def test_NoExtentsHint(self):
         # Without an extents hint there is nothing to size a box from.

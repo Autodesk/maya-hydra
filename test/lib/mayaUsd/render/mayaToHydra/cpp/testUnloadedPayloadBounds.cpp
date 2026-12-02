@@ -21,6 +21,7 @@
 #include <pxr/imaging/hd/extentSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
@@ -45,26 +46,53 @@ public:
     GfVec4f getWireframeColor(const Fvp::PrimSelection&) const override { return GfVec4f(1.0f); }
 };
 
-// Like the data sources of a UsdImaging prim whose USD prim has expired, which throw
-// UsdExpiredPrimAccessError when read.
-class ThrowingBoolDataSource : public HdBoolDataSource
+// Set while the test input scene index notifies. UsdImaging can then be transiently
+// inconsistent, e.g. native instancing adds prims whose data sources still reference an expired
+// USD prototype, and throw UsdExpiredPrimAccessError when read.
+bool inputNotifying = false;
+
+// Sets inputNotifying for its lifetime.
+struct InputNotifyingScope
+{
+    InputNotifyingScope() { inputNotifying = true; }
+    ~InputNotifyingScope() { inputNotifying = false; }
+};
+
+// A bool data source that throws when read while the input notifies.
+class NotificationGuardedBoolDataSource : public HdBoolDataSource
 {
 public:
-    HD_DECLARE_DATASOURCE(ThrowingBoolDataSource);
+    HD_DECLARE_DATASOURCE(NotificationGuardedBoolDataSource);
 
     VtValue GetValue(Time shutterOffset) override { return VtValue(GetTypedValue(shutterOffset)); }
-    bool    GetTypedValue(Time) override { throw std::runtime_error("Used expired prim"); }
-    bool    GetContributingSampleTimesForInterval(Time, Time, std::vector<Time>*) override
+    bool    GetTypedValue(Time) override
+    {
+        if (inputNotifying) {
+            throw std::runtime_error("Input read while it notifies");
+        }
+        return _value;
+    }
+    bool GetContributingSampleTimesForInterval(Time, Time, std::vector<Time>*) override
     {
         return false;
     }
+
+private:
+    NotificationGuardedBoolDataSource(bool value)
+        : _value(value)
+    {
+    }
+
+    const bool _value;
 };
 
-HdContainerDataSourceHandle primSource(const HdBoolDataSourceHandle& isLoaded)
+HdContainerDataSourceHandle primSource(bool isLoaded)
 {
     return HdRetainedContainerDataSource::New(
         UsdImagingUsdPrimInfoSchema::GetSchemaToken(),
-        UsdImagingUsdPrimInfoSchema::Builder().SetIsLoaded(isLoaded).Build(),
+        UsdImagingUsdPrimInfoSchema::Builder()
+            .SetIsLoaded(NotificationGuardedBoolDataSource::New(isLoaded))
+            .Build(),
         HdExtentSchema::GetSchemaToken(),
         HdExtentSchema::Builder()
             .SetMin(HdRetainedTypedSampledDataSource<GfVec3d>::New(GfVec3d(-1.0)))
@@ -72,63 +100,135 @@ HdContainerDataSourceHandle primSource(const HdBoolDataSourceHandle& isLoaded)
             .Build());
 }
 
+SdfPath boxPath(const SdfPath& primPath)
+{
+    return primPath.AppendChild(TfToken("__unloadedPayloadBounds"));
+}
+
 bool hasBox(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& primPath)
 {
     const SdfPathVector children = sceneIndex->GetChildPrimPaths(primPath);
-    return std::find(
-               children.begin(),
-               children.end(),
-               primPath.AppendChild(TfToken("__unloadedPayloadBounds")))
-        != children.end();
+    return std::find(children.begin(), children.end(), boxPath(primPath)) != children.end();
 }
+
+// Records the paths of the notifications it receives.
+class RecordingObserver : public HdSceneIndexObserver
+{
+public:
+    void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            added.push_back(entry.primPath);
+        }
+    }
+    void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            removed.push_back(entry.primPath);
+        }
+    }
+    void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            dirtied.push_back(entry.primPath);
+        }
+    }
+    void PrimsRenamed(const HdSceneIndexBase& sender, const RenamedPrimEntries& entries) override
+    {
+        ConvertPrimsRenamedToRemovedAndAdded(sender, entries, this);
+    }
+
+    bool Added(const SdfPath& path) const { return contains(added, path); }
+    bool Removed(const SdfPath& path) const { return contains(removed, path); }
+    bool Dirtied(const SdfPath& path) const { return contains(dirtied, path); }
+    void Clear()
+    {
+        added.clear();
+        removed.clear();
+        dirtied.clear();
+    }
+
+private:
+    static bool contains(const SdfPathVector& paths, const SdfPath& path)
+    {
+        return std::find(paths.begin(), paths.end(), path) != paths.end();
+    }
+
+    SdfPathVector added;
+    SdfPathVector removed;
+    SdfPathVector dirtied;
+};
 } // namespace
 
-// The input can throw when read while it notifies, e.g. UsdImaging native instancing adds prims
-// whose USD prototype has expired when loading a payload. Such prims must not be tracked, and
-// the exception must not escape, which would terminate Maya.
-TEST(UnloadedPayloadBounds, throwingInputDataSource)
+// The input must not be read from its notifications, as it can then be inconsistent and throw,
+// e.g. UsdImaging native instancing on loading a payload, which terminated Maya. The boxes are
+// only added or removed by ApplyPendingUpdates(), once the input is done notifying.
+TEST(UnloadedPayloadBounds, deferredInputReads)
 {
     const SdfPath rootPath("/root");
     const SdfPath unloadedPath("/root/unloaded");
-    const SdfPath expiredPath("/root/expired");
-    const SdfPath expiredParentChildPath("/root/expired/unloaded");
+    const SdfPath removedPath("/root/removed");
 
-    const auto loaded = HdRetainedTypedSampledDataSource<bool>::New(true);
-    const auto unloaded = HdRetainedTypedSampledDataSource<bool>::New(false);
-    const auto throwing = ThrowingBoolDataSource::New();
-
-    // Prims already in the input are tracked on construction.
     auto inputSceneIndex = HdRetainedSceneIndex::New();
-    inputSceneIndex->AddPrims({ { rootPath, HdPrimTypeTokens->mesh, primSource(loaded) },
-                                { expiredPath, TfToken(), primSource(throwing) } });
+    inputSceneIndex->AddPrims({ { rootPath, HdPrimTypeTokens->mesh, primSource(true) } });
 
-    Fvp::UnloadedPayloadBoundsSceneIndexRefPtr sceneIndex;
-    ASSERT_NO_THROW(
-        sceneIndex = Fvp::UnloadedPayloadBoundsSceneIndex::New(
-            inputSceneIndex,
-            std::make_shared<TestWireframeColorInterface>(),
-            [](const SdfPath&) { return true; },
-            true));
-    EXPECT_FALSE(hasBox(sceneIndex, expiredPath));
+    const auto sceneIndex = Fvp::UnloadedPayloadBoundsSceneIndex::New(
+        inputSceneIndex,
+        std::make_shared<TestWireframeColorInterface>(),
+        [](const SdfPath&) { return true; },
+        true);
+    RecordingObserver observer;
+    sceneIndex->AddObserver(HdSceneIndexObserverPtr(&observer));
 
-    // Prims added to the input: an expired prim, an unloaded prim whose parent has expired, and
-    // a valid unloaded prim, which must still get its box.
-    ASSERT_NO_THROW(inputSceneIndex->AddPrims(
-        { { expiredPath, TfToken(), primSource(throwing) },
-          { expiredParentChildPath, TfToken(), primSource(unloaded) },
-          { unloadedPath, TfToken(), primSource(unloaded) } }));
-    EXPECT_FALSE(hasBox(sceneIndex, expiredPath));
-    EXPECT_FALSE(hasBox(sceneIndex, expiredParentChildPath));
-    EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
-
-    // A tracked prim re-added while it has expired loses its box.
-    ASSERT_NO_THROW(inputSceneIndex->AddPrims({ { unloadedPath, TfToken(), primSource(throwing) } }));
+    // An unloaded prim is added: its box only comes with the update.
+    {
+        InputNotifyingScope notifying;
+        ASSERT_NO_THROW(inputSceneIndex->AddPrims(
+            { { unloadedPath, HdPrimTypeTokens->mesh, primSource(false) } }));
+    }
     EXPECT_FALSE(hasBox(sceneIndex, unloadedPath));
-
-    // Once the input is consistent again, re-adding the prim gives it back its box.
-    ASSERT_NO_THROW(
-        inputSceneIndex->AddPrims({ { unloadedPath, TfToken(), primSource(unloaded) } }));
+    EXPECT_FALSE(observer.Added(boxPath(unloadedPath)));
+    sceneIndex->ApplyPendingUpdates();
     EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
+    EXPECT_TRUE(observer.Added(boxPath(unloadedPath)));
+
+    // Its extent is dirtied: the box is dirtied right away, and is kept by the update.
+    observer.Clear();
+    {
+        InputNotifyingScope notifying;
+        ASSERT_NO_THROW(
+            inputSceneIndex->DirtyPrims({ { unloadedPath, HdExtentSchema::GetDefaultLocator() } }));
+    }
+    EXPECT_TRUE(observer.Dirtied(boxPath(unloadedPath)));
+    sceneIndex->ApplyPendingUpdates();
+    EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
+    EXPECT_FALSE(observer.Added(boxPath(unloadedPath)));
+    EXPECT_FALSE(observer.Removed(boxPath(unloadedPath)));
+
+    // It is loaded: its box only goes away with the update.
+    observer.Clear();
+    {
+        InputNotifyingScope notifying;
+        ASSERT_NO_THROW(inputSceneIndex->AddPrims(
+            { { unloadedPath, HdPrimTypeTokens->mesh, primSource(true) } }));
+    }
+    EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
+    EXPECT_FALSE(observer.Removed(boxPath(unloadedPath)));
+    sceneIndex->ApplyPendingUpdates();
+    EXPECT_FALSE(hasBox(sceneIndex, unloadedPath));
+    EXPECT_TRUE(observer.Removed(boxPath(unloadedPath)));
+
+    // An unloaded prim added then removed before the update never gets a box.
+    observer.Clear();
+    {
+        InputNotifyingScope notifying;
+        ASSERT_NO_THROW(inputSceneIndex->AddPrims(
+            { { removedPath, HdPrimTypeTokens->mesh, primSource(false) } }));
+        ASSERT_NO_THROW(inputSceneIndex->RemovePrims({ { removedPath } }));
+    }
+    sceneIndex->ApplyPendingUpdates();
+    EXPECT_FALSE(hasBox(sceneIndex, removedPath));
+    EXPECT_FALSE(observer.Added(boxPath(removedPath)));
 }
 
 // The bounding boxes of unloaded payloads are drawn by the secondary graphics pass, so

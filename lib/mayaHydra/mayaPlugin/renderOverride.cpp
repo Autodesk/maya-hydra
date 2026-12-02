@@ -1279,6 +1279,12 @@ MStatus MtohRenderOverride::Render(
                 rendererNamesToUpdate);
         }
 
+        // The scene is done changing for this frame, so the unloaded payload bounding boxes can
+        // now read the prims that changed: reading them from notifications is unsafe.
+        if (_unloadedPayloadBoundsSceneIndex) {
+            _unloadedPayloadBoundsSceneIndex->ApplyPendingUpdates();
+        }
+
         const MIntArray& framePassesVisible    = 
             MayaHydraSetVisibleFramePasses::getVisibleFramePasses();
         int                 numVisibleFramePasses = framePassesVisible.length();

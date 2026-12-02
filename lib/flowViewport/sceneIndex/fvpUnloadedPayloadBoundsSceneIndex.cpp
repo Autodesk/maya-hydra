@@ -27,8 +27,6 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
-#include <exception>
-
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
@@ -96,7 +94,8 @@ UnloadedPayloadBoundsSceneIndex::UnloadedPayloadBoundsSceneIndex(
     TF_AXIOM(_mayHaveUnloadedPrims);
 
     // The input may already be populated, e.g. when the scene index chain is rebuilt,
-    // so traverse the whole scene to initialize the sets to track unloaded prims.
+    // so traverse the whole scene to initialize the sets to track unloaded prims. Unlike in the
+    // notification handlers, the input is not notifying here, so it can be read.
     const HdSceneIndexPrimView view(inputSceneIndex);
     for (auto it = view.begin(); it != view.end(); ++it) {
         const SdfPath& primPath = *it;
@@ -198,35 +197,75 @@ void UnloadedPayloadBoundsSceneIndex::_StopTracking(const SdfPath& primPath)
 
 void UnloadedPayloadBoundsSceneIndex::_UpdateTracking(const SdfPath& primPath)
 {
+    // Default assumption : most prims are loaded, so should not be tracked.
+    const HdSceneIndexPrim prim = primPath.IsPrimPath() ? GetInputSceneIndex()->GetPrim(primPath): HdSceneIndexPrim();
+    if (!prim.dataSource || isLoaded(prim.dataSource)) {
+        _StopTracking(primPath);
+        return;
+    }
+
+    // Only the root of an unloaded subtree gets a box, so if the parent is also unloaded,
+    // don't track the prim. This parent GetPrim is only reached for unloaded prims.
+    if (!isLoaded(GetInputSceneIndex()->GetPrim(primPath.GetParentPath()).dataSource)) {
+        _StopTracking(primPath);
+        return;
+    }
+
     // Re-add: the prim may already be tracked, possibly with a different extent state.
     _StopTracking(primPath);
-
-    bool isUnloadedRoot = false;
-    bool hasExtent = false;
-    // The input is read while it notifies, unlike render delegates which read it at sync time.
-    // It can then be transiently inconsistent and throw: e.g. on loading a payload, UsdImaging
-    // native instancing adds prims of propagated prototypes whose data sources still reference
-    // the expired USD prototype, so reading them throws UsdExpiredPrimAccessError. Such a prim is
-    // not tracked: the notifications that make the input consistent again re-add or remove it.
-    try {
-        // Default assumption : most prims are loaded, so should not be tracked.
-        const HdSceneIndexPrim prim = primPath.IsPrimPath() ? GetInputSceneIndex()->GetPrim(primPath): HdSceneIndexPrim();
-        // Only the root of an unloaded subtree gets a box, so if the parent is also unloaded,
-        // don't track the prim. This parent GetPrim is only reached for unloaded prims.
-        isUnloadedRoot = prim.dataSource && !isLoaded(prim.dataSource)
-            && isLoaded(GetInputSceneIndex()->GetPrim(primPath.GetParentPath()).dataSource);
-        hasExtent = isUnloadedRoot && hasValidExtent(prim.dataSource);
-    } catch (const std::exception&) {
-        return;
-    }
-
-    if (!isUnloadedRoot) {
-        return;
-    }
     _unloadedPrims.insert(primPath);
-    if (hasExtent) {
+    if (hasValidExtent(prim.dataSource)) {
         _unloadedPrimsWithExtents.insert(primPath);
     }
+}
+
+void UnloadedPayloadBoundsSceneIndex::ApplyPendingUpdates()
+{
+    if (_pendingPrims.empty()) {
+        return;
+    }
+
+    // Swapped out first: sending the box notifications may trigger new input notifications.
+    std::map<SdfPath, bool> pendingPrims;
+    pendingPrims.swap(_pendingPrims);
+
+    HdSceneIndexObserver::AddedPrimEntries   added;
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    for (const auto& [primPath, reAdded] : pendingPrims) {
+        const bool hadBox = _HasBox(primPath);
+        if (_mayHaveUnloadedPrims(primPath)) {
+            _UpdateTracking(primPath);
+        } else {
+            _StopTracking(primPath);
+        }
+        const bool hasBox = _HasBox(primPath);
+
+        if (hasBox && (!hadBox || reAdded)) {
+            // Also when the box already existed, if the input re-added the unloaded prim, as
+            // that resyncs it.
+            added.emplace_back(boxPath(primPath), HdPrimTypeTokens->basisCurves);
+        } else if (hadBox && !hasBox) {
+            // E.g. the prim was loaded, or its extent became invalid.
+            removed.emplace_back(boxPath(primPath));
+        }
+        // A box that stays was already dirtied along with its unloaded prim.
+    }
+
+    if (!_IsObserved()) {
+        return;
+    }
+    if (!removed.empty()) {
+        _SendPrimsRemoved(removed);
+    }
+    if (!added.empty()) {
+        _SendPrimsAdded(added);
+    }
+}
+
+void UnloadedPayloadBoundsSceneIndex::_AddPending(const SdfPath& primPath, bool reAdded)
+{
+    bool& pendingReAdded = _pendingPrims[primPath];
+    pendingReAdded = pendingReAdded || reAdded;
 }
 
 void UnloadedPayloadBoundsSceneIndex::_AddColorDirtiesUnder(
@@ -248,11 +287,12 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsAdded(
     const HdSceneIndexBase&                       sender,
     const HdSceneIndexObserver::AddedPrimEntries& entries)
 {
-    // Box entries go in their own vectors, so the input entries are forwarded without a copy.
-    HdSceneIndexObserver::AddedPrimEntries   added;
+    // The input is not read here, see ApplyPendingUpdates(). Box entries go in their own vector,
+    // so the input entries are forwarded without a copy.
     HdSceneIndexObserver::RemovedPrimEntries removed;
 
     for (const auto& entry : entries) {
+        // The gate does not read the input, so prims that cannot be unloaded are handled now.
         if (!_mayHaveUnloadedPrims(entry.primPath)) {
             if (_IsTracked(entry.primPath)) {
                 if (_HasBox(entry.primPath)) {
@@ -260,19 +300,12 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsAdded(
                 }
                 _StopTracking(entry.primPath);
             }
+            if (!_pendingPrims.empty()) {
+                _pendingPrims.erase(entry.primPath);
+            }
             continue;
         }
-
-        const bool hadBox = _HasBox(entry.primPath);
-        _UpdateTracking(entry.primPath);
-
-        if (_HasBox(entry.primPath)) {
-            // Also when the box already existed, as re-adding the unloaded prim resyncs it.
-            added.emplace_back(boxPath(entry.primPath), HdPrimTypeTokens->basisCurves);
-        } else if (hadBox) {
-            // E.g. the prim was loaded.
-            removed.emplace_back(boxPath(entry.primPath));
-        }
+        _AddPending(entry.primPath, /* reAdded = */ true);
     }
 
     if (!_IsObserved()) {
@@ -280,9 +313,6 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsAdded(
     }
     if (!removed.empty()) {
         _SendPrimsRemoved(removed);
-    }
-    if (!added.empty()) {
-        _SendPrimsAdded(added);
     }
     _SendPrimsAdded(entries);
 }
@@ -297,6 +327,15 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsRemoved(
         for (const auto& entry : entries) {
             EraseSelfAndDescendants(entry.primPath, _unloadedPrimsWithExtents);
             EraseSelfAndDescendants(entry.primPath, _unloadedPrims);
+        }
+    }
+    // Removed prims need no update. If re-added before the update, they are pending again.
+    if (!_pendingPrims.empty()) {
+        for (const auto& entry : entries) {
+            auto it = _pendingPrims.lower_bound(entry.primPath);
+            while (it != _pendingPrims.end() && it->first.HasPrefix(entry.primPath)) {
+                it = _pendingPrims.erase(it);
+            }
         }
     }
 
@@ -319,10 +358,9 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsDirtied(
     static const HdDataSourceLocator& extentLocator = HdExtentSchema::GetDefaultLocator();
     static const HdDataSourceLocator& selectionsLocator = HdSelectionsSchema::GetDefaultLocator();
 
-    // Box entries go in their own vectors, so the input entries are forwarded without a copy.
+    // The input is not read here, see ApplyPendingUpdates(). Box entries go in their own vector,
+    // so the input entries are forwarded without a copy.
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
-    HdSceneIndexObserver::AddedPrimEntries   added;
-    HdSceneIndexObserver::RemovedPrimEntries removed;
 
     for (const auto& entry : entries) {
         // The selection is set on the unloaded prim, or one of its ancestors, but its box
@@ -336,15 +374,13 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsDirtied(
         }
 
         const bool extentDirtied = entry.dirtyLocators.Intersects(extentLocator);
-        const bool hadBox = _HasBox(entry.primPath);
-        // A prim that becomes loaded gets a type, so will go through PrimsAdded.
-        // We only need to handle extent updates here.
+        // A prim that becomes loaded gets a type, so will go through PrimsAdded. Here, only an
+        // extent change can add or remove the box, which is decided at the next update.
         if (extentDirtied) {
-            _UpdateTracking(entry.primPath);
+            _AddPending(entry.primPath, /* reAdded = */ false);
         }
-        const bool hasBox = _HasBox(entry.primPath);
 
-        if (hadBox && hasBox) {
+        if (_HasBox(entry.primPath)) {
             // The box reads the transform, visibility, prim origin and extent of the unloaded
             // prim, so gets the same dirty locators.
             HdDataSourceLocatorSet boxLocators = entry.dirtyLocators;
@@ -352,21 +388,11 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsDirtied(
                 boxLocators.insert(GetBoundsCurvesPointsLocator());
             }
             dirtied.emplace_back(boxPath(entry.primPath), boxLocators);
-        } else if (hasBox) {
-            added.emplace_back(boxPath(entry.primPath), HdPrimTypeTokens->basisCurves);
-        } else if (hadBox) {
-            removed.emplace_back(boxPath(entry.primPath));
         }
     }
 
     if (!_IsObserved()) {
         return;
-    }
-    if (!removed.empty()) {
-        _SendPrimsRemoved(removed);
-    }
-    if (!added.empty()) {
-        _SendPrimsAdded(added);
     }
     if (!dirtied.empty()) {
         _SendPrimsDirtied(dirtied);

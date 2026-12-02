@@ -22,6 +22,7 @@
 #include <pxr/imaging/hd/filteringSceneIndex.h>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 
@@ -55,6 +56,12 @@ typedef PXR_NS::TfRefPtr<const UnloadedPayloadBoundsSceneIndex> UnloadedPayloadB
 ///
 /// The input transforms and visibilities must be flattened, and this scene index must come after
 /// the selection scene index, whose dirty notifications it relies on.
+///
+/// The input is not read from its notifications, as it can then be transiently inconsistent: e.g.
+/// on loading a payload, UsdImaging native instancing adds prims whose data sources still
+/// reference an expired USD prototype, and throw when read. The notifications only record the
+/// prims to update, and ApplyPendingUpdates() reads them and adds or removes their boxes. It must
+/// be called once the input is done notifying, e.g. before rendering.
 class UnloadedPayloadBoundsSceneIndex
     : public PXR_NS::HdSingleInputFilteringSceneIndexBase
     , public InputSceneIndexUtils<UnloadedPayloadBoundsSceneIndex>
@@ -82,6 +89,11 @@ public:
 
     FVP_API
     PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
+
+    /// Reads the prims added, or whose extent was dirtied, since the last call, and adds or
+    /// removes their boxes accordingly. Until then, the boxes reflect the previous state.
+    FVP_API
+    void ApplyPendingUpdates();
 
     /// Show or hide all the boxes.
     FVP_API
@@ -135,6 +147,10 @@ private:
     void _UpdateTracking(const PXR_NS::SdfPath& primPath);
     void _StopTracking(const PXR_NS::SdfPath& primPath);
 
+    // Records primPath to be updated by ApplyPendingUpdates(). reAdded is whether the input
+    // re-added it, in which case its box is re-added too.
+    void _AddPending(const PXR_NS::SdfPath& primPath, bool reAdded);
+
     // Appends a wireframe color dirty entry for each box at or under primPath.
     void _AddColorDirtiesUnder(
         const PXR_NS::SdfPath&                            primPath,
@@ -148,6 +164,9 @@ private:
     std::set<PXR_NS::SdfPath> _unloadedPrims;
     // The subset of _unloadedPrims with a valid extent.
     std::set<PXR_NS::SdfPath> _unloadedPrimsWithExtents;
+    // Prims to update in ApplyPendingUpdates(), mapped to whether the input re-added them. Sorted
+    // so that the ones under a removed path are a contiguous range.
+    std::map<PXR_NS::SdfPath, bool> _pendingPrims;
 };
 
 } // namespace FVP_NS_DEF
