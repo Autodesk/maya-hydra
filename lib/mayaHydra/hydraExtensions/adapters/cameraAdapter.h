@@ -89,6 +89,12 @@ protected:
 
     /// Return the world transform without the camera transform's own scale, as VP2 does.
     GfMatrix4d _ComputeTransform() const override;
+
+private:
+    /// True while _ComputeTransform() reads the Maya world matrix. Reading it can make Maya
+    /// evaluate the matrix and fire this adapter's world-matrix-modified callback synchronously;
+    /// that callback must then not dirty the prim, as the value being read is already the new one.
+    mutable bool _computingTransform = false;
 };
 
 using MayaHydraCameraAdapterPtr = std::shared_ptr<MayaHydraCameraAdapter>;
