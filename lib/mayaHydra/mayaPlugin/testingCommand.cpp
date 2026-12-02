@@ -27,6 +27,13 @@
 
 #include <pxr/pxr.h>
 
+#if defined(CODE_COVERAGE) && defined(_WIN32)
+#include <windows.h>
+#include <psapi.h>
+
+#include <vector>
+#endif
+
 /**
  * mayaHydraTesting command
  * 
@@ -36,6 +43,7 @@
  * Current functionality:
  * - Checking for convergence
  * - Releasing the batch renderer retained for unit tests
+ * - Flushing code coverage counters (Windows coverage builds only)
  */
 
 /* Examples
@@ -46,6 +54,10 @@
     // Release the batch renderer retained for unit tests
     MEL : mayaHydraTesting -rbr
     Python : maya.cmds.mayaHydraTesting(releaseBatchRenderer=True)
+
+    // Flush the coverage counters of every loaded instrumented module
+    MEL : mayaHydraTesting -fc
+    Python : maya.cmds.mayaHydraTesting(flushCoverage=True)
 */
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -66,6 +78,46 @@ constexpr auto kRendererNameLong = "-rendererName";
 constexpr auto kReleaseBatchRenderer = "-rbr";
 constexpr auto kReleaseBatchRendererLong = "-releaseBatchRenderer";
 #endif
+#if defined(CODE_COVERAGE) && defined(_WIN32)
+constexpr auto kFlushCoverage = "-fc";
+constexpr auto kFlushCoverageLong = "-flushCoverage";
+
+// Each instrumented DLL only writes its own coverage counters, and only when it
+// unloads, which the test harness's TerminateProcess skips. So call the
+// mayaHydraFlushCoverage export of every loaded module. This lives in
+// mayaHydra.mll because it stays loaded until the test process exits: nothing
+// has to be loaded at exit, which would empty default.profraw.
+// Returns the number of modules flushed, or -1 if enumeration fails.
+int flushCoverage()
+{
+    const HANDLE process = GetCurrentProcess();
+    std::vector<HMODULE> modules(1024);
+    DWORD needed = 0;
+    while (true) {
+        const DWORD size = static_cast<DWORD>(modules.size() * sizeof(HMODULE));
+        if (!EnumProcessModules(process, modules.data(), size, &needed)) {
+            return -1;
+        }
+        if (needed <= size) {
+            break;
+        }
+        modules.resize(needed / sizeof(HMODULE));
+    }
+    modules.resize(needed / sizeof(HMODULE));
+
+    using FlushFn = int (*)();
+    int flushed = 0;
+    for (HMODULE module : modules) {
+        auto flush
+            = reinterpret_cast<FlushFn>(GetProcAddress(module, "mayaHydraFlushCoverage"));
+        if (flush) {
+            flush();
+            ++flushed;
+        }
+    }
+    return flushed;
+}
+#endif
 
 } // namespace
 
@@ -80,6 +132,9 @@ MSyntax MayaHydraTestingCommand::createSyntax()
 
 #if MAYA_API_VERSION >= 20270000
     syntax.addFlag(kReleaseBatchRenderer, kReleaseBatchRendererLong);
+#endif
+#if defined(CODE_COVERAGE) && defined(_WIN32)
+    syntax.addFlag(kFlushCoverage, kFlushCoverageLong);
 #endif
 
     return syntax;
@@ -124,6 +179,11 @@ MStatus MayaHydraTestingCommand::doIt(const MArgList& args)
 #if MAYA_API_VERSION >= 20270000
     if (argData.isFlagSet(kReleaseBatchRenderer)) {
         BatchRenderer::ReleaseRetainedForTest();
+    }
+#endif
+#if defined(CODE_COVERAGE) && defined(_WIN32)
+    if (argData.isFlagSet(kFlushCoverage)) {
+        setResult(flushCoverage());
     }
 #endif
 
