@@ -27,6 +27,8 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
+#include <exception>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
@@ -196,24 +198,33 @@ void UnloadedPayloadBoundsSceneIndex::_StopTracking(const SdfPath& primPath)
 
 void UnloadedPayloadBoundsSceneIndex::_UpdateTracking(const SdfPath& primPath)
 {
-    // Default assumption : most prims are loaded, so should not be tracked.
-    const HdSceneIndexPrim prim = primPath.IsPrimPath() ? GetInputSceneIndex()->GetPrim(primPath): HdSceneIndexPrim();
-    if (!prim.dataSource || isLoaded(prim.dataSource)) {
-        _StopTracking(primPath);
-        return;
-    }
-    
-    // Only the root of an unloaded subtree gets a box, so if the parent is also unloaded,
-    // don't track the prim. This parent GetPrim is only reached for unloaded prims.
-    if (!isLoaded(GetInputSceneIndex()->GetPrim(primPath.GetParentPath()).dataSource)) {
-        _StopTracking(primPath);
+    // Re-add: the prim may already be tracked, possibly with a different extent state.
+    _StopTracking(primPath);
+
+    bool isUnloadedRoot = false;
+    bool hasExtent = false;
+    // The input is read while it notifies, unlike render delegates which read it at sync time.
+    // It can then be transiently inconsistent and throw: e.g. on loading a payload, UsdImaging
+    // native instancing adds prims of propagated prototypes whose data sources still reference
+    // the expired USD prototype, so reading them throws UsdExpiredPrimAccessError. Such a prim is
+    // not tracked: the notifications that make the input consistent again re-add or remove it.
+    try {
+        // Default assumption : most prims are loaded, so should not be tracked.
+        const HdSceneIndexPrim prim = primPath.IsPrimPath() ? GetInputSceneIndex()->GetPrim(primPath): HdSceneIndexPrim();
+        // Only the root of an unloaded subtree gets a box, so if the parent is also unloaded,
+        // don't track the prim. This parent GetPrim is only reached for unloaded prims.
+        isUnloadedRoot = prim.dataSource && !isLoaded(prim.dataSource)
+            && isLoaded(GetInputSceneIndex()->GetPrim(primPath.GetParentPath()).dataSource);
+        hasExtent = isUnloadedRoot && hasValidExtent(prim.dataSource);
+    } catch (const std::exception&) {
         return;
     }
 
-    // Re-add: the prim may already be tracked, possibly with a different extent state.
-    _StopTracking(primPath);
+    if (!isUnloadedRoot) {
+        return;
+    }
     _unloadedPrims.insert(primPath);
-    if (hasValidExtent(prim.dataSource)) {
+    if (hasExtent) {
         _unloadedPrimsWithExtents.insert(primPath);
     }
 }
