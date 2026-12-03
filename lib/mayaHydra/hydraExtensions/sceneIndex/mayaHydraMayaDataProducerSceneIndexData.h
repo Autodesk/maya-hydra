@@ -19,6 +19,9 @@
 //Flow viewport headers
 #include <flowViewport/API/renderViewData/fvpDataProducerSceneIndexDataBase.h>
 
+//MayaHydra headers
+#include <mayaHydraLib/mhMayaNodePathTracker.h>
+
 // UFE headers
 #include "ufeExtensions/Global.h"
 #include <ufe/hierarchy.h>
@@ -27,6 +30,7 @@
 #include <ufe/sceneNotification.h>
 #include <ufe/transform3d.h>
 
+#include <memory>
 #include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -63,13 +67,13 @@ private:
     
     void SetupDCCNode();
     void SetupUfeObservation(const MDagPath& dagPath) ;
+
     // Path to the scene item, if it was added as one
     std::optional<Ufe::Path> _path;
 
-    // To observe scene changes to the data producer scene item, if it exists
-    Ufe::Observer::Ptr       _ufeSceneChangesHandler;
-
-    class UfeSceneChangesHandler;
+    // Keeps _path on the UFE path of the data producer scene item, if it
+    // exists, through renames, reparents and file operations.
+    std::unique_ptr<MAYAHYDRA_NS::MayaNodePathTracker> _pathTracker;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
