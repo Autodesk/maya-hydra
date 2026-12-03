@@ -380,6 +380,11 @@ TEST(LightPrimvars, ParamAttributesMatchGetLogic)
         // Shadow-related Arnold attrs (affect GetShadowsEnabled / light behavior)
         "aiCastVolumetricShadows", "aiVolumeSamples", "aiCastShadows",
         "useDepthMapShadows", "useRayTraceShadows",
+        // Read through MFn*Light methods: MFnSpotLight::penumbraAngle() (spotLightAdapter.cpp
+        // GetSpotCutoffAndSoftness, RenderMan light network) and MFnNonExtendedLight::shadowRadius()
+        // (lightRadius attribute, shadow blur in spotLightAdapter.cpp and
+        // directionalLightAdapter.cpp).
+        "penumbraAngle", "lightRadius",
     };
 
     const auto& paramAttrs = MayaHydraLightAdapter::GetLightParamAttributeNamesForTest();

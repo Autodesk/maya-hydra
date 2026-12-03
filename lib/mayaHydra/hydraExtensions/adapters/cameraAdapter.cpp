@@ -113,30 +113,38 @@ const char* const kCameraParamAttributeNames[] = {
 #endif
 };
 
+// Dirties the camera params; see _cameraAttributeChanged for why the primvars too.
+void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
+{
+    MayaHydra::DirtyNotifier notifier(adapter);
+    notifier.dirtyCameraParams().dirtyPrimvars();
+    adapter->SendDirty(notifier);
+}
+
+// Handles every attribute value change, driven or set directly. Dragging an Attribute Editor
+// slider sends node-dirty at every step but attribute-changed only when the mouse is released
+// (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. For a plug set
+// directly, Maya stores the new value after this message, so the dirty is deferred (see
+// MayaHydraAdapter::DeferDirtyScope); a driven plug is read through its connection and is
+// dirtied now.
 void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if (plug.isChild()) {
-        return;
-    }
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    // Only handle driven plugs here; direct setAttr changes are handled in the
-    // attribute-changed callback to avoid duplicate dirty notifications.
-    if (!topPlug.isConnected()) {
-        return;
-    }
+    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
+    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter, !topPlug.isDestination());
     if (MayaHydraAdapter::IsParamAttribute(
             topPlug,
             MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
-        MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
+        _dirtyCameraParams(adapter);
     } else {
         adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
     }
 }
 
-// Fires on attribute value changes and DG structure changes (add/remove/rename). Ensures
-// extension attrs like aiUScale trigger primvar dirty, and undo/redo of addAttr refreshes primvars.
+// A setAttr sends this message once the value is stored: send what _cameraPlugDirty deferred.
+// Otherwise only handles the DG structure changes node-dirty doesn't report: an attribute added,
+// removed or renamed (e.g. undo/redo of addAttr on an extension attribute such as aiUScale).
 void _cameraAttributeChanged(
     MNodeMessage::AttributeMessage msg,
     MPlug&                        plug,
@@ -145,21 +153,20 @@ void _cameraAttributeChanged(
 {
     TF_UNUSED(otherPlug);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if (!MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(msg)) {
+    if (msg & MNodeMessage::kAttributeSet) {
+        adapter->FlushDeferredDirty();
+    }
+    if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
     }
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    // Driven plug changes are handled by the node-dirty callback.
-    if (topPlug.isConnected()) {
-        return;
-    }
+    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
     if (MayaHydraAdapter::IsParamAttribute(
             topPlug,
             MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
         // dirtyPrimvars() is intentional: cameras are sprims but support extension-attribute
         // primvars (custom Maya attrs translated as constant primvars). The broad primvars
         // locator ensures those are re-pulled alongside the camera schema.
-        MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
+        _dirtyCameraParams(adapter);
         return;
     }
     if (!adapter->ShouldMarkPrimvarDirtyForAttributeChange(topPlug)) {

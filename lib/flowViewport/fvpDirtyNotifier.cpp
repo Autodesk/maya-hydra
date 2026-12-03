@@ -45,6 +45,8 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 
+#include <utility>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace FVP_NS_DEF {
@@ -112,6 +114,19 @@ DirtyNotifier::DirtyBatchGuard::~DirtyBatchGuard()
 DirtyNotifier& DirtyNotifier::_append(const HdDataSourceLocator& locator)
 {
     _locators.append(locator);
+    return *this;
+}
+
+HdDataSourceLocatorSet DirtyNotifier::takeLocators()
+{
+    HdDataSourceLocatorSet locators;
+    std::swap(locators, _locators);
+    return locators;
+}
+
+DirtyNotifier& DirtyNotifier::dirtyLocators(const HdDataSourceLocatorSet& locators)
+{
+    _locators.insert(locators);
     return *this;
 }
 

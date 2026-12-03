@@ -188,6 +188,12 @@ public:
     /// changes (kAttributeSet) and DG structure (add/remove/rename).
     static bool AttributeMessageAffectsExtensionPrimvars(MNodeMessage::AttributeMessage msg);
 
+    /// True for attribute-changed messages about the DG structure (attribute added, removed or
+    /// renamed), which node-dirty never reports. Value changes must be handled from node-dirty
+    /// instead: while an Attribute Editor slider is dragged, Maya sends node-dirty at every step
+    /// but attribute-changed only when the mouse is released (HYDRA-2778).
+    static bool IsAttributeStructureMessage(MNodeMessage::AttributeMessage msg);
+
     MAYAHYDRALIB_API
     /// Return the mesh topology for this prim (if applicable).
     virtual HdMeshTopology GetMeshTopology() { return {}; }
@@ -237,6 +243,43 @@ public:
     /// Return whether the prim emits light (used by light adapters).
     virtual bool Illuminated() const { return false; }
 
+    // ---- Deferred dirtying (HYDRA-2778) ----
+    // Maya sends node-dirty for a plug set directly (setAttr, Attribute Editor slider) BEFORE it
+    // stores the new value. Observers may read a prim synchronously when it is dirtied (Flash
+    // re-reads cameras, lights and materials in _PrimsDirtied), so dirtying from that node-dirty
+    // would publish the old value. Inside a DeferDirtyScope, SendDirty keeps the locators until
+    // FlushDeferredDirty(): from the attribute-changed callback that follows a setAttr, or from
+    // MayaHydraSceneIndex::FlushPendingUpdates() before the next viewport render (Attribute
+    // Editor drag steps send no attribute-changed until the mouse is released).
+
+    /// While alive with \p defer true, SendDirty() on \p adapter defers instead of sending.
+    class DeferDirtyScope
+    {
+    public:
+        DeferDirtyScope(MayaHydraAdapter& adapter, bool defer)
+            : _adapter(adapter)
+            , _previous(adapter._deferDirty)
+        {
+            _adapter._deferDirty = _previous || defer;
+        }
+        ~DeferDirtyScope() { _adapter._deferDirty = _previous; }
+        DeferDirtyScope(const DeferDirtyScope&) = delete;
+        DeferDirtyScope& operator=(const DeferDirtyScope&) = delete;
+
+    private:
+        MayaHydraAdapter& _adapter;
+        const bool        _previous;
+    };
+
+    /// Sends the locators accumulated in \p notifier now, or keeps them for
+    /// FlushDeferredDirty() inside a DeferDirtyScope.
+    MAYAHYDRALIB_API
+    void SendDirty(Fvp::DirtyNotifier& notifier);
+
+    /// Sends the locators kept by SendDirty() inside a DeferDirtyScope, if any.
+    MAYAHYDRALIB_API
+    void FlushDeferredDirty();
+
 protected:
     /// Skip Hydra dirty notifications during file read, scene-index teardown, or when the
     /// render delegate is unavailable.
@@ -256,6 +299,12 @@ protected:
     // fills the cache.
     mutable bool _isRprimResolved { false };
     mutable bool _isRprimValue    { false };
+
+private:
+    // Deferred dirtying state, see DeferDirtyScope.
+    bool                   _deferDirty { false };
+    HdDataSourceLocatorSet _deferredDirtyLocators;
+    bool                   _deferredExtAttrMapUpdate { false };
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -240,6 +240,14 @@ bool MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(MNodeMessage::At
     return (msg & mask) != 0;
 }
 
+bool MayaHydraAdapter::IsAttributeStructureMessage(MNodeMessage::AttributeMessage msg)
+{
+    const MNodeMessage::AttributeMessage mask = static_cast<MNodeMessage::AttributeMessage>(
+        MNodeMessage::kAttributeRemoved | MNodeMessage::kAttributeAdded
+        | MNodeMessage::kAttributeRenamed);
+    return (msg & mask) != 0;
+}
+
 // Normalize the plug, filter non extension/dynamic attrs, then mark primvars dirty if allowed.
 void MayaHydraAdapter::MaybeMarkPrimvarDirtyForAttributeChange(const MPlug& plug)
 {
@@ -285,6 +293,7 @@ void MayaHydraAdapter::MarkPrimvarDirtyForAttributeChange(const MPlug& plug)
         notifier.dirtyPrimvars();
         _maybeDirtyExtComputationPrimvars(*this, notifier);
         AddExtraDirtyForPrimvarAttributeChange(notifier, plug);
+        SendDirty(notifier);
         return;
     }
     MFnAttribute fnAttr(attrObj);
@@ -298,7 +307,43 @@ void MayaHydraAdapter::MarkPrimvarDirtyForAttributeChange(const MPlug& plug)
         notifier.dirtyPrimvars();
         _maybeDirtyExtComputationPrimvars(*this, notifier);
         AddExtraDirtyForPrimvarAttributeChange(notifier, plug);
+        SendDirty(notifier);
     }
+}
+
+void MayaHydraAdapter::SendDirty(Fvp::DirtyNotifier& notifier)
+{
+    if (!_deferDirty) {
+        notifier.flush();
+        return;
+    }
+    if (notifier.IsEmpty()) {
+        return;
+    }
+    if (_deferredDirtyLocators.IsEmpty()) {
+        _mayaHydraSceneIndex->AddAdapterWithDeferredDirty(_id);
+    }
+    _deferredDirtyLocators.insert(notifier.takeLocators());
+    // A read before the flush would rebuild the extension attribute map from the old value and
+    // clear the flag: set it again when the dirty is sent.
+    _deferredExtAttrMapUpdate = _deferredExtAttrMapUpdate || _extAttrMapNeedUpdate;
+}
+
+void MayaHydraAdapter::FlushDeferredDirty()
+{
+    if (_deferredDirtyLocators.IsEmpty()) {
+        return;
+    }
+    if (_deferredExtAttrMapUpdate) {
+        _extAttrMapNeedUpdate = true;
+        _deferredExtAttrMapUpdate = false;
+    }
+    HdDataSourceLocatorSet locators;
+    std::swap(locators, _deferredDirtyLocators);
+    if (ShouldSkipHydraUpdates(_mayaHydraSceneIndex)) {
+        return;
+    }
+    MayaHydra::DirtyNotifier(this).dirtyLocators(locators);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

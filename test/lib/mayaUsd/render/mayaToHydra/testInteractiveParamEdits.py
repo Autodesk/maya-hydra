@@ -1,0 +1,233 @@
+#
+# Copyright 2026 Autodesk, Inc. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Interactive edits of light and camera parameters reach the Hydra viewport (HYDRA-2778).
+#
+# While an Attribute Editor slider is dragged, Maya sends a node-dirty message for the attribute
+# at every step but sends attribute-changed only when the mouse is released. These tests drag a
+# real Maya slider control (attrFieldSliderGrp, the control the Attribute Editor uses) with Qt
+# mouse events, and compare viewport snapshots taken before the drag and while the mouse button
+# is still held down.
+
+import os
+
+import maya.cmds as cmds
+import maya.OpenMayaUI as omui
+
+import fixturesUtils
+import imageUtils
+import mayaUtils
+import mtohUtils
+
+
+def _meanLuminance(imagePath):
+    '''Mean Rec.709 luminance (0-255) of an image, sampled every 4th pixel.'''
+    from PySide6.QtGui import QImage
+    image = QImage(imagePath)
+    total = 0.0
+    count = 0
+    for y in range(0, image.height(), 4):
+        for x in range(0, image.width(), 4):
+            c = image.pixelColor(x, y)
+            total += 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()
+            count += 1
+    return total / max(count, 1)
+
+
+def _meanAbsDifference(imagePath1, imagePath2):
+    '''Mean per-channel absolute difference (0-255) of two same-size images, every 2nd pixel.'''
+    from PySide6.QtGui import QImage
+    image1 = QImage(imagePath1)
+    image2 = QImage(imagePath2)
+    total = 0.0
+    count = 0
+    for y in range(0, image1.height(), 2):
+        for x in range(0, image1.width(), 2):
+            c1 = image1.pixelColor(x, y)
+            c2 = image2.pixelColor(x, y)
+            total += (abs(c1.red() - c2.red()) + abs(c1.green() - c2.green())
+                      + abs(c1.blue() - c2.blue())) / 3.0
+            count += 1
+    return total / max(count, 1)
+
+
+class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
+    # MayaHydraBaseTestCase.setUpClass requirement.
+    _file = __file__
+
+    def setUp(self):
+        super(TestInteractiveParamEdits, self).setUp()
+        self._window = None
+
+    def tearDown(self):
+        if self._window and cmds.window(self._window, exists=True):
+            cmds.deleteUI(self._window)
+        super(TestInteractiveParamEdits, self).tearDown()
+
+    # A ground plane and a cube lit by a single spot light pointing down; the spot pool covers
+    # part of the ground so intensity, cone and penumbra changes show in the image.
+    # useTestRenderer: render with the renderer selected for this CTest run instead of Storm. The
+    # light tests use Storm, whose simple lights don't fall off with distance; camera exposure
+    # works with both.
+    def setupSpotLightScene(self, useTestRenderer=False):
+        mayaUtils.openNewScene()
+        cmds.polyPlane(name='ground', width=20, height=20)
+        cube = cmds.polyCube(name='box', width=2, height=2, depth=2)[0]
+        cmds.xform(cube, translation=(0, 1, 0))
+        spot = cmds.spotLight(intensity=1.0, coneAngle=50, penumbra=0, dropOff=0)
+        if cmds.nodeType(spot) == 'transform':
+            spot = cmds.listRelatives(spot, shapes=True)[0]
+        spotTransform = cmds.listRelatives(spot, parent=True)[0]
+        cmds.xform(spotTransform, translation=(0, 10, 0), rotation=(-90, 0, 0))
+        self.spotShape = spot
+
+        if useTestRenderer:
+            self.setTestRenderer()
+        else:
+            self.setHdStormRenderer()
+        panel = mayaUtils.activeModelPanel()
+        cmds.modelEditor(panel, edit=True, displayLights='all', displayAppearance='smoothShaded')
+        self.setBasicCam(dist=18)
+        cmds.select(clear=True)
+        cmds.refresh()
+
+    def snapshotPath(self, name):
+        return os.path.join(self.getSnapshotDir(), name + '.png')
+
+    def takeSnapshot(self, name):
+        path = self.snapshotPath(name)
+        imageUtils.snapshot(path, width=320, height=240)
+        return path
+
+    def dragSlider(self, plugName, minValue, maxValue, startValue, endValue, whileHeld):
+        '''Drag an attrFieldSliderGrp connected to plugName from startValue to endValue with
+        Qt mouse events, call whileHeld() before releasing the mouse button, then release.'''
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from shiboken6 import wrapInstance
+
+        self._window = cmds.window(widthHeight=(500, 80))
+        cmds.columnLayout(adjustableColumn=True)
+        control = cmds.attrFieldSliderGrp(attribute=plugName, min=minValue, max=maxValue)
+        cmds.showWindow(self._window)
+        QtWidgets.QApplication.processEvents()
+
+        group = wrapInstance(int(omui.MQtUtil.findControl(control)), QtWidgets.QWidget)
+        slider = group.findChild(QtWidgets.QSlider)
+        self.assertIsNotNone(slider, 'No QSlider in the attrFieldSliderGrp')
+
+        def send(kind, x, button, buttons):
+            pos = QtCore.QPoint(int(x), slider.height() // 2)
+            event = QtGui.QMouseEvent(
+                kind, QtCore.QPointF(pos), QtCore.QPointF(slider.mapToGlobal(pos)),
+                button, buttons, QtCore.Qt.NoModifier)
+            QtWidgets.QApplication.sendEvent(slider, event)
+            QtWidgets.QApplication.processEvents()
+
+        def xOf(value):
+            return slider.width() * (value - minValue) / (maxValue - minValue)
+
+        steps = 10
+        send(QtCore.QEvent.MouseButtonPress, xOf(startValue),
+             QtCore.Qt.LeftButton, QtCore.Qt.LeftButton)
+        for i in range(1, steps + 1):
+            value = startValue + (endValue - startValue) * i / steps
+            send(QtCore.QEvent.MouseMove, xOf(value), QtCore.Qt.NoButton, QtCore.Qt.LeftButton)
+        try:
+            whileHeld()
+        finally:
+            send(QtCore.QEvent.MouseButtonRelease, xOf(endValue),
+                 QtCore.Qt.LeftButton, QtCore.Qt.NoButton)
+            cmds.deleteUI(self._window)
+            self._window = None
+
+    def assertDragUpdatesViewport(self, plugName, minValue, maxValue, startValue, endValue):
+        '''Drag plugName's slider from startValue to endValue. The viewport during the drag
+        (mouse button still held) must already show what it shows after the release.'''
+        name = plugName.split('.')[-1]
+        before = self.takeSnapshot(name + 'Before')
+        held = {}
+
+        def whileHeld():
+            # The drag must have changed the attribute, or the test proves nothing.
+            value = cmds.getAttr(plugName)
+            self.assertAlmostEqual(
+                value, endValue, delta=0.1 * abs(endValue - startValue),
+                msg='The scripted drag left %s at %s, expected about %s' % (
+                    plugName, value, endValue))
+            held['path'] = self.takeSnapshot(name + 'DuringDrag')
+
+        self.dragSlider(plugName, minValue, maxValue, startValue, endValue, whileHeld)
+        after = self.takeSnapshot(name + 'AfterRelease')
+
+        # Sanity: the change is visible once released, so the comparison below means something.
+        effect = _meanAbsDifference(before, after)
+        self.assertGreater(
+            effect, 0.5,
+            'Changing %s has no visible effect even after release (mean difference %.3f)' % (
+                plugName, effect))
+        # The image during the drag already shows the dragged value.
+        residual = _meanAbsDifference(held['path'], after)
+        self.assertLess(
+            residual, 0.25 * effect,
+            'Viewport not updated during the %s drag: the image changed at release '
+            '(difference before/after %.3f, during-drag/after %.3f)' % (
+                plugName, effect, residual))
+
+    # What: dragging the spot light Intensity slider should update the viewport during the drag,
+    #       not only when the mouse is released (HYDRA-2778).
+    # How: drag a slider control connected to intensity from 1 to 4; snapshot before, while the
+    #      mouse button is held, and after release.
+    # Expect: the image during the drag matches the image after release.
+    def test_spotIntensityDrag(self):
+        self.setupSpotLightScene()
+        self.assertDragUpdatesViewport(self.spotShape + '.intensity', 0.0, 5.0, 1.0, 4.0)
+
+    # What: dragging the spot light Cone Angle slider should update the viewport during the drag.
+    # How: as test_spotIntensityDrag, for coneAngle 50 -> 90 degrees.
+    # Expect: the image during the drag matches the image after release.
+    def test_spotConeAngleDrag(self):
+        self.setupSpotLightScene()
+        self.assertDragUpdatesViewport(self.spotShape + '.coneAngle', 1.0, 179.0, 50.0, 90.0)
+
+    # What: dragging the camera Exposure slider should update the viewport during the drag.
+    #       Runs with the test renderer: Flash re-reads a camera as soon as it is dirtied, so it
+    #       also checks that the dirty isn't sent before Maya has stored the dragged value.
+    # How: as test_spotIntensityDrag, for the persp camera's exposure 0 -> 1.5.
+    # Expect: the image during the drag matches the image after release.
+    def test_cameraExposureDrag(self):
+        if not mtohUtils.cameraExposureSupported():
+            self.skipTest(mtohUtils.CAMERA_EXPOSURE_SKIP_REASON)
+        self.setupSpotLightScene(useTestRenderer=True)
+        # The default light: Flash's physical spot light is too dim at this distance.
+        cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, displayLights='default')
+        cameraShape = cmds.listRelatives('persp', shapes=True)[0]
+        self.assertDragUpdatesViewport(cameraShape + '.exposure', -5.0, 5.0, 0.0, 1.5)
+
+    # What: changing the spot light Penumbra Angle should update the viewport. It was never
+    #       re-read: penumbraAngle was missing from the light adapter's parameter list.
+    # How: snapshot, set penumbraAngle to 10 degrees with setAttr, snapshot.
+    # Expect: the two images differ (the spot edge softens).
+    def test_spotPenumbraAngleSet(self):
+        self.setupSpotLightScene()
+        before = self.takeSnapshot('penumbraBefore')
+        cmds.setAttr(self.spotShape + '.penumbraAngle', 10.0)
+        after = self.takeSnapshot('penumbraAfter')
+        diff = _meanAbsDifference(before, after)
+        self.assertGreater(
+            diff, 0.2, 'Viewport not updated for penumbraAngle (mean difference %.3f)' % diff)
+
+
+if __name__ == '__main__':
+    fixturesUtils.runTests(globals())

@@ -92,6 +92,14 @@ public:
     /// Read-only access to the pending locator set (mainly for tests/harnesses).
     const PXR_NS::HdDataSourceLocatorSet& GetLocators() const { return _locators; }
 
+    /// Returns the pending locators and clears them, so they are not sent: for callers that
+    /// must send them later, once the data they describe is available (see
+    /// MayaHydraAdapter::SendDirty).
+    FVP_API PXR_NS::HdDataSourceLocatorSet takeLocators();
+
+    /// Adds already-built locators, e.g. ones taken earlier with takeLocators().
+    FVP_API DirtyNotifier& dirtyLocators(const PXR_NS::HdDataSourceLocatorSet& locators);
+
     // ---- Rprim / geometry ----
     FVP_API DirtyNotifier& dirtyTransform();
     FVP_API DirtyNotifier& dirtyVisibility();

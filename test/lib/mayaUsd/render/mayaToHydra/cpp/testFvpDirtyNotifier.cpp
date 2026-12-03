@@ -501,3 +501,23 @@ TEST(DirtyNotifier, flushAfterSceneIndexDestroyedDropsLocators)
     notifier->flush();
     EXPECT_TRUE(notifier->IsEmpty());
 }
+
+// What: takeLocators() must hand over the pending locators and leave nothing to send, and
+//       dirtyLocators() must add them back (deferred dirtying, HYDRA-2778).
+// How: dirty the camera params, take the locators, then add them to a second notifier.
+// Expect: the first notifier is empty after the take; the second holds the same locators.
+TEST(DirtyNotifier, takeLocatorsThenDirtyLocatorsRoundTrips)
+{
+    HdRetainedSceneIndexRefPtr sceneIndex = HdRetainedSceneIndex::New();
+    HdDataSourceLocatorSet     taken;
+    {
+        Fvp::DirtyNotifier notifier(*sceneIndex, kTestPrimPath);
+        notifier.dirtyCameraParams().dirtyPrimvars();
+        taken = notifier.takeLocators();
+        EXPECT_TRUE(notifier.IsEmpty());
+    }
+    EXPECT_EQ(
+        NotifierLocators([](Fvp::DirtyNotifier& n) { n.dirtyCameraParams().dirtyPrimvars(); }),
+        taken);
+    EXPECT_EQ(taken, NotifierLocators([&taken](Fvp::DirtyNotifier& n) { n.dirtyLocators(taken); }));
+}

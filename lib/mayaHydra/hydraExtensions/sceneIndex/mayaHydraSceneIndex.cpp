@@ -1285,6 +1285,23 @@ void MayaHydraSceneIndex::FlushPendingUpdates()
 
     _renderCollectionChanged = false;
 
+    // Value changes deferred from node-dirty (Attribute Editor drag steps): the values are in
+    // Maya by now, so the dirties can go out before Hydra syncs for this frame.
+    if (!_adaptersWithDeferredDirty.empty()) {
+        std::vector<SdfPath> ids;
+        ids.swap(_adaptersWithDeferredDirty);
+        for (const auto& id : ids) {
+            _GetValue<MayaHydraAdapter, bool>(
+                id,
+                [](MayaHydraAdapter* a) {
+                    a->FlushDeferredDirty();
+                    return true;
+                },
+                _cameraAdapters,
+                _lightAdapters);
+        }
+    }
+
     if (!_materialTagsChanged.empty()) {
         if (IsHdSt()) {
             for (const auto& id : _materialTagsChanged) {
@@ -1657,6 +1674,18 @@ void MayaHydraSceneIndex::RemoveAdapter(const SdfPath& id)
             _materialAdapters,
             _customAdapters)) {
         TF_WARN("MayaHydraSceneIndex::RemoveAdapter(%s) -- Adapter does not exists", id.GetText());
+    }
+}
+
+void MayaHydraSceneIndex::AddAdapterWithDeferredDirty(const SdfPath& id)
+{
+    if (_isTearingDown) {
+        return;
+    }
+    // A handful of adapters at most (the ones being edited), so a linear search is fine.
+    if (std::find(_adaptersWithDeferredDirty.begin(), _adaptersWithDeferredDirty.end(), id)
+        == _adaptersWithDeferredDirty.end()) {
+        _adaptersWithDeferredDirty.push_back(id);
     }
 }
 

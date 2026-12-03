@@ -160,6 +160,10 @@ public:
     // Call this method to ensure the Hydra scene is fully up-to-date with the Maya scene.
     void FlushPendingUpdates();
 
+    /// Records that the camera or light adapter \p id holds deferred dirty locators (see
+    /// MayaHydraAdapter::DeferDirtyScope); FlushPendingUpdates() sends them.
+    void AddAdapterWithDeferredDirty(const SdfPath& id);
+
     void                   SetParams(const MayaHydraParams& params);
     const MayaHydraParams& GetParams() const { return _params; }
 
@@ -459,6 +463,8 @@ private:
     std::vector<std::pair<MObject, CameraAdapterCreator>> _camerasToAdd;
     std::vector<MObject>                                  _customNodesToAdd;
     std::vector<SdfPath>                                  _materialTagsChanged;
+    // Camera and light adapters with deferred dirty locators, sent by FlushPendingUpdates().
+    std::vector<SdfPath>                                  _adaptersWithDeferredDirty;
 
     static SdfPath _fallbackMaterial;
 
