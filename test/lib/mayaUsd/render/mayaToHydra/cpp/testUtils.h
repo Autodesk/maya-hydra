@@ -37,6 +37,7 @@
 #include <QMouseEvent>
 #include <QWidget>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -314,6 +315,29 @@ public:
     const DirtiedPrimEntries& GetDirtiedPrimEntries() const { return _dirtiedPrimEntries; }
     const RenamedPrimEntries& GetRenamedPrimEntries() const { return _renamedPrimEntries; }
 
+    /// Whether an entry for primPath was accumulated.
+    bool HasAddedPrim(const SdfPath& primPath) const
+    {
+        return _HasEntry(_addedPrimEntries, primPath);
+    }
+    bool HasRemovedPrim(const SdfPath& primPath) const
+    {
+        return _HasEntry(_removedPrimEntries, primPath);
+    }
+    bool HasDirtiedPrim(const SdfPath& primPath) const
+    {
+        return _HasEntry(_dirtiedPrimEntries, primPath);
+    }
+
+    /// Discards the accumulated entries.
+    void Clear()
+    {
+        _addedPrimEntries.clear();
+        _dirtiedPrimEntries.clear();
+        _removedPrimEntries.clear();
+        _renamedPrimEntries.clear();
+    }
+
     void PrimsAdded(const HdSceneIndexBase& sender, const AddedPrimEntries& entries) override
     {
         _addedPrimEntries.insert(_addedPrimEntries.end(), entries.begin(), entries.end());
@@ -335,6 +359,14 @@ public:
     }
 
 private:
+    template <typename Entries>
+    static bool _HasEntry(const Entries& entries, const SdfPath& primPath)
+    {
+        return std::any_of(entries.begin(), entries.end(), [&primPath](const auto& entry) {
+            return entry.primPath == primPath;
+        });
+    }
+
     HdSceneIndexBaseRefPtr _observedSceneIndex;
 
     AddedPrimEntries   _addedPrimEntries;

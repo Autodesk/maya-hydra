@@ -95,7 +95,7 @@ UnloadedPayloadBoundsSceneIndex::UnloadedPayloadBoundsSceneIndex(
 
     // The input may already be populated, e.g. when the scene index chain is rebuilt,
     // so traverse the whole scene to initialize the sets to track unloaded prims. Unlike in the
-    // notification handlers, the input is not notifying here, so it can be read.
+    // notification handlers, the input scene index is not notifying here, so it can be read.
     const HdSceneIndexPrimView view(inputSceneIndex);
     for (auto it = view.begin(); it != view.end(); ++it) {
         const SdfPath& primPath = *it;
@@ -287,12 +287,9 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsAdded(
     const HdSceneIndexBase&                       sender,
     const HdSceneIndexObserver::AddedPrimEntries& entries)
 {
-    // The input is not read here, see ApplyPendingUpdates(). Box entries go in their own vector,
-    // so the input entries are forwarded without a copy.
     HdSceneIndexObserver::RemovedPrimEntries removed;
 
     for (const auto& entry : entries) {
-        // The gate does not read the input, so prims that cannot be unloaded are handled now.
         if (!_mayHaveUnloadedPrims(entry.primPath)) {
             if (_IsTracked(entry.primPath)) {
                 if (_HasBox(entry.primPath)) {
@@ -358,8 +355,6 @@ void UnloadedPayloadBoundsSceneIndex::_PrimsDirtied(
     static const HdDataSourceLocator& extentLocator = HdExtentSchema::GetDefaultLocator();
     static const HdDataSourceLocator& selectionsLocator = HdSelectionsSchema::GetDefaultLocator();
 
-    // The input is not read here, see ApplyPendingUpdates(). Box entries go in their own vector,
-    // so the input entries are forwarded without a copy.
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
 
     for (const auto& entry : entries) {

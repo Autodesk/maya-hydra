@@ -21,7 +21,6 @@
 #include <pxr/imaging/hd/extentSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
-#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
@@ -111,53 +110,6 @@ bool hasBox(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& primPath)
     return std::find(children.begin(), children.end(), boxPath(primPath)) != children.end();
 }
 
-// Records the paths of the notifications it receives.
-class RecordingObserver : public HdSceneIndexObserver
-{
-public:
-    void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries& entries) override
-    {
-        for (const auto& entry : entries) {
-            added.push_back(entry.primPath);
-        }
-    }
-    void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries& entries) override
-    {
-        for (const auto& entry : entries) {
-            removed.push_back(entry.primPath);
-        }
-    }
-    void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries& entries) override
-    {
-        for (const auto& entry : entries) {
-            dirtied.push_back(entry.primPath);
-        }
-    }
-    void PrimsRenamed(const HdSceneIndexBase& sender, const RenamedPrimEntries& entries) override
-    {
-        ConvertPrimsRenamedToRemovedAndAdded(sender, entries, this);
-    }
-
-    bool Added(const SdfPath& path) const { return contains(added, path); }
-    bool Removed(const SdfPath& path) const { return contains(removed, path); }
-    bool Dirtied(const SdfPath& path) const { return contains(dirtied, path); }
-    void Clear()
-    {
-        added.clear();
-        removed.clear();
-        dirtied.clear();
-    }
-
-private:
-    static bool contains(const SdfPathVector& paths, const SdfPath& path)
-    {
-        return std::find(paths.begin(), paths.end(), path) != paths.end();
-    }
-
-    SdfPathVector added;
-    SdfPathVector removed;
-    SdfPathVector dirtied;
-};
 } // namespace
 
 // The input must not be read from its notifications, as it can then be inconsistent and throw,
@@ -177,8 +129,7 @@ TEST(UnloadedPayloadBounds, deferredInputReads)
         std::make_shared<TestWireframeColorInterface>(),
         [](const SdfPath&) { return true; },
         true);
-    RecordingObserver observer;
-    sceneIndex->AddObserver(HdSceneIndexObserverPtr(&observer));
+    SceneIndexNotificationsAccumulator notifications(sceneIndex);
 
     // An unloaded prim is added: its box only comes with the update.
     {
@@ -187,39 +138,39 @@ TEST(UnloadedPayloadBounds, deferredInputReads)
             { { unloadedPath, HdPrimTypeTokens->mesh, primSource(false) } }));
     }
     EXPECT_FALSE(hasBox(sceneIndex, unloadedPath));
-    EXPECT_FALSE(observer.Added(boxPath(unloadedPath)));
+    EXPECT_FALSE(notifications.HasAddedPrim(boxPath(unloadedPath)));
     sceneIndex->ApplyPendingUpdates();
     EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
-    EXPECT_TRUE(observer.Added(boxPath(unloadedPath)));
+    EXPECT_TRUE(notifications.HasAddedPrim(boxPath(unloadedPath)));
 
     // Its extent is dirtied: the box is dirtied right away, and is kept by the update.
-    observer.Clear();
+    notifications.Clear();
     {
         InputNotifyingScope notifying;
         ASSERT_NO_THROW(
             inputSceneIndex->DirtyPrims({ { unloadedPath, HdExtentSchema::GetDefaultLocator() } }));
     }
-    EXPECT_TRUE(observer.Dirtied(boxPath(unloadedPath)));
+    EXPECT_TRUE(notifications.HasDirtiedPrim(boxPath(unloadedPath)));
     sceneIndex->ApplyPendingUpdates();
     EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
-    EXPECT_FALSE(observer.Added(boxPath(unloadedPath)));
-    EXPECT_FALSE(observer.Removed(boxPath(unloadedPath)));
+    EXPECT_FALSE(notifications.HasAddedPrim(boxPath(unloadedPath)));
+    EXPECT_FALSE(notifications.HasRemovedPrim(boxPath(unloadedPath)));
 
     // It is loaded: its box only goes away with the update.
-    observer.Clear();
+    notifications.Clear();
     {
         InputNotifyingScope notifying;
         ASSERT_NO_THROW(inputSceneIndex->AddPrims(
             { { unloadedPath, HdPrimTypeTokens->mesh, primSource(true) } }));
     }
     EXPECT_TRUE(hasBox(sceneIndex, unloadedPath));
-    EXPECT_FALSE(observer.Removed(boxPath(unloadedPath)));
+    EXPECT_FALSE(notifications.HasRemovedPrim(boxPath(unloadedPath)));
     sceneIndex->ApplyPendingUpdates();
     EXPECT_FALSE(hasBox(sceneIndex, unloadedPath));
-    EXPECT_TRUE(observer.Removed(boxPath(unloadedPath)));
+    EXPECT_TRUE(notifications.HasRemovedPrim(boxPath(unloadedPath)));
 
     // An unloaded prim added then removed before the update never gets a box.
-    observer.Clear();
+    notifications.Clear();
     {
         InputNotifyingScope notifying;
         ASSERT_NO_THROW(inputSceneIndex->AddPrims(
@@ -228,7 +179,7 @@ TEST(UnloadedPayloadBounds, deferredInputReads)
     }
     sceneIndex->ApplyPendingUpdates();
     EXPECT_FALSE(hasBox(sceneIndex, removedPath));
-    EXPECT_FALSE(observer.Added(boxPath(removedPath)));
+    EXPECT_FALSE(notifications.HasAddedPrim(boxPath(removedPath)));
 }
 
 // The bounding boxes of unloaded payloads are drawn by the secondary graphics pass, so
