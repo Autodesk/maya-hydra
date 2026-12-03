@@ -22,6 +22,7 @@
 # is still held down.
 
 import os
+import sys
 
 import maya.cmds as cmds
 import maya.OpenMayaUI as omui
@@ -138,7 +139,7 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         def xOf(value):
             return slider.width() * (value - minValue) / (maxValue - minValue)
 
-        steps = 10
+        steps = self._dragSteps
         send(QtCore.QEvent.MouseButtonPress, xOf(startValue),
              QtCore.Qt.LeftButton, QtCore.Qt.LeftButton)
         for i in range(1, steps + 1):
@@ -152,10 +153,29 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
             cmds.deleteUI(self._window)
             self._window = None
 
+    # Number of mouse moves in a scripted drag. A viewport that lags one step behind the mouse
+    # is therefore off by 1/_dragSteps of the total change.
+    _dragSteps = 10
+
+    def renderAt(self, plugName, value, snapshotName):
+        '''Set plugName with setAttr, which always shows the stored value in the viewport (it
+        sends node-dirty and attribute-changed), and take a snapshot.'''
+        cmds.setAttr(plugName, value)
+        cmds.refresh()
+        return self.takeSnapshot(snapshotName)
+
     def assertDragUpdatesViewport(self, plugName, minValue, maxValue, startValue, endValue):
         '''Drag plugName's slider from startValue to endValue. The viewport during the drag
-        (mouse button still held) must already show what it shows after the release.'''
+        (mouse button still held) must already show the value the attribute holds then, not the
+        value of the previous mouse move, and must still show it after the release.
+
+        The image is compared with a reference rendered through setAttr at the held value. The
+        tolerance is 5% of the difference between that reference and an image rendered one
+        drag step earlier: a correct viewport matches the reference exactly (difference
+        0.000), and a viewport that lags behind the mouse is rejected.
+        Comparing the drag with the release alone would pass when both show a stale value.'''
         name = plugName.split('.')[-1]
+        step = (endValue - startValue) / float(self._dragSteps)
         before = self.takeSnapshot(name + 'Before')
         held = {}
 
@@ -166,24 +186,48 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
                 value, endValue, delta=0.1 * abs(endValue - startValue),
                 msg='The scripted drag left %s at %s, expected about %s' % (
                     plugName, value, endValue))
+            held['value'] = value
             held['path'] = self.takeSnapshot(name + 'DuringDrag')
 
         self.dragSlider(plugName, minValue, maxValue, startValue, endValue, whileHeld)
         after = self.takeSnapshot(name + 'AfterRelease')
 
-        # Sanity: the change is visible once released, so the comparison below means something.
-        effect = _meanAbsDifference(before, after)
+        # Reference images, rendered through setAttr. The attribute is set one step back first so
+        # that the reference is a real change.
+        oneStepBehind = self.renderAt(plugName, held['value'] - step, name + 'OneStepBehind')
+        reference = self.renderAt(plugName, held['value'], name + 'Reference')
+
+        # Sanity: the change is visible, so the comparisons below mean something.
+        effect = _meanAbsDifference(before, reference)
         self.assertGreater(
             effect, 0.5,
-            'Changing %s has no visible effect even after release (mean difference %.3f)' % (
-                plugName, effect))
-        # The image during the drag already shows the dragged value.
-        residual = _meanAbsDifference(held['path'], after)
+            'Changing %s has no visible effect (mean difference %.3f)' % (plugName, effect))
+        # Sanity: one drag step is visible too, or the test could not tell a lagging viewport
+        # from a correct one.
+        lag = _meanAbsDifference(oneStepBehind, reference)
+        self.assertGreater(
+            lag, 0.05,
+            'One drag step of %s is not visible (mean difference %.3f): the test cannot detect '
+            'a viewport that lags behind the mouse' % (plugName, lag))
+
+        heldResidual = _meanAbsDifference(held['path'], reference)
+        afterResidual = _meanAbsDifference(after, reference)
+        sys.__stdout__.write(
+            '%s: effect %.3f, one-step lag %.3f, during-drag vs reference %.3f, '
+            'after-release vs reference %.3f\n' % (
+                plugName, effect, lag, heldResidual, afterResidual))
+        sys.__stdout__.flush()
+        tolerance = 0.05 * lag
         self.assertLess(
-            residual, 0.25 * effect,
-            'Viewport not updated during the %s drag: the image changed at release '
-            '(difference before/after %.3f, during-drag/after %.3f)' % (
-                plugName, effect, residual))
+            heldResidual, tolerance,
+            'Viewport not up to date during the %s drag: it differs from the viewport rendered '
+            'at the held value %s by %.3f (a viewport one step behind would differ by %.3f)' % (
+                plugName, held['value'], heldResidual, lag))
+        self.assertLess(
+            afterResidual, tolerance,
+            'Viewport not up to date after the %s drag: it differs from the viewport rendered '
+            'at the held value %s by %.3f (a viewport one step behind would differ by %.3f)' % (
+                plugName, held['value'], afterResidual, lag))
 
     # What: dragging the spot light Intensity slider should update the viewport during the drag,
     #       not only when the mouse is released (HYDRA-2778).
