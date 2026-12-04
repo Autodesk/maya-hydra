@@ -265,6 +265,8 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE
     testMayaComponentsPicking.py|disabledOn:osx:HYDRA-1882 # HYDRA-1882 : Crash in HdxOitResolveTask on OSX | HYDRA-2605 : Component overlays are not carried by the render item override
     testUnneededHighlightWire.py # A render item override carrier's wire is always translated, then hidden
     testCustomMaterial.py # Covers the custom vertex buffer to primvar translation of the stock render item path
+    testVertexColors.py # Covers the kColor vertex stream to vertexColor primvar translation of the stock render item path
+    testVertexColorsMaterialX.py|depOnPlugins:lookdevx # Covers the MaterialX geomcolor to vertexColor primvar translation
 )
 
 # Every interactive test runs in both selection highlighting modes: the primary

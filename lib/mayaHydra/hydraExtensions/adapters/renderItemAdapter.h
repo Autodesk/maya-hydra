@@ -306,6 +306,7 @@ protected:
         bool normals = false;
         bool uvs = false;
         bool tangents = false;
+        bool vertexColors = false;
         std::set<TfToken> customPrimvars;
     };
 
@@ -315,6 +316,7 @@ protected:
         bool positions = false;
         bool normals = false; 
         bool tangents = false;
+        bool vertexColors = false;
         uint64_t texcoordStreams = 0; // kTexture stream bits in VP2 geometry.
     };
 
@@ -325,8 +327,8 @@ protected:
     /// stream's semantic name.
     static TfToken _GetTexcoordPrimvarName(const MVertexBufferDescriptor& desc);
 
-    /// Number of values held from a previous update for the points, normals, st or
-    /// tangents vertex stream.
+    /// Number of values held from a previous update for the points, normals, st, tangents or
+    /// vertexColor vertex stream.
     virtual size_t _StoredStreamCount(const TfToken& primvar) const;
 
     /// Number of values held from a previous update for the st or a custom texcoord stream.
@@ -383,6 +385,7 @@ protected:
     VtVec3fArray _normals = {};  //Are per vertex
     VtVec3fArray _tangents = {}; //Are face varying
     VtVec2fArray _uvs = {};      //Are face varying
+    VtVec4fArray _vertexColors = {}; // kColor stream, published as the vertexColor primvar
     // kTexture streams whose semantic name does not denote UV coordinates, published as a
     // primvar of that name. Face varying, like _uvs, and of the stream's own dimension (2 to 4).
     using _CustomStream = std::variant<VtVec2fArray, VtVec3fArray, VtVec4fArray>;
