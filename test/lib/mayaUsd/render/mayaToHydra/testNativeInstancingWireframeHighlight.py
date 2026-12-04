@@ -16,6 +16,7 @@
 
 import fixturesUtils
 import mtohUtils
+import rendererUtils
 import ufe
 import testUtils
 import maya.cmds as cmds
@@ -92,7 +93,11 @@ class TestNativeInstancingWireframeHighlight(mtohUtils.MayaHydraBaseTestCase):
         self.assertSnapshotClose("instanceWireframeColorChange_before.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT)
 
         sn.append(secondInstanceItem)
-        self.assertSnapshotClose("instanceWireframeColorChange_after.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT)
+        imageVersion = None
+        if (rendererUtils.getTestRenderer() == rendererUtils.TEST_RENDERER_FLASH
+                and self._usdVersion >= (0, 25, 8)):
+            imageVersion = "usd2508+"
+        self.assertSnapshotClose("instanceWireframeColorChange_after.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT, imageVersion)
     
     def test_PrototypeWireframeColorChange(self):
         sn = self.loadUsdScene("instancedCubeHierarchies.usda", 3)

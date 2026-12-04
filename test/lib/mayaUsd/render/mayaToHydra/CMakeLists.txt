@@ -333,10 +333,36 @@ function(mayaHydra_primary_mode_env out_var test_filename)
     endif()
 endfunction()
 
+# Scripts converted to MAYA_HYDRA_SECONDARY_GRAPHICS_USE_ACTIVE_RENDERER=1. Tests are
+# being converted incrementally; once all are converted, set the variable for every
+# test and remove this list.
+set(SECONDARY_GRAPHICS_USE_ACTIVE_RENDERER_TEST_SCRIPT_FILES
+    testGeomSubsetsWireframeHighlight.py
+    testStageInstanceablePrimsSelHighlight.py
+    testPointInstancingWireframeHighlight.py
+    testNativeInstancingWireframeHighlight.py
+    testDataProducerSelHighlight.py
+    testPolygonPrimitives.py
+    testMayaComponentsPicking.py
+    testIsolateSelectWithUsdLighting.py
+    testFootPrintNode.py
+)
+
+# The ENV entry enabling secondary graphics on the active renderer, empty when the
+# script has not been converted yet.
+function(mayaHydra_secondary_graphics_env out_var test_filename)
+    if(${test_filename} IN_LIST SECONDARY_GRAPHICS_USE_ACTIVE_RENDERER_TEST_SCRIPT_FILES)
+        set(${out_var} "MAYA_HYDRA_SECONDARY_GRAPHICS_USE_ACTIVE_RENDERER=1" PARENT_SCOPE)
+    else()
+        set(${out_var} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Use mesh adapter for mesh support instead of MRenderItem. using Interactive (Maya.exe with UI)
 foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_MESH_ADAPTER})
     get_testfile_and_labels(all_labels test_filename ${script})
     mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     mayaUsd_get_unittest_target(target ${test_filename})
     set(target "${target}_meshAdapter")
     mayaUsd_add_test(${target}
@@ -346,6 +372,7 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_MESH_ADAPTER})
             "MAYA_HYDRA_USE_MESH_ADAPTER=1"
             "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
             ${mode_env}
+            ${secondary_env}
     )
 
     # Assign a CTest label to these tests for easy filtering.
@@ -357,6 +384,7 @@ endforeach()
 foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_VP2_RENDER_DELEGATE})
     get_testfile_and_labels(all_labels test_filename ${script})
     mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     mayaUsd_get_unittest_target(target ${test_filename})
     mayaUsd_add_test(${target}
         INTERACTIVE
@@ -364,6 +392,7 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_VP2_RENDER_DELEGATE})
         ENV
             "MAYA_DEFAULT_SURFACE_SHADER=standardSurface"
             ${mode_env}
+            ${secondary_env}
     )
 
     # Assign a CTest label to these tests for easy filtering.
@@ -375,6 +404,7 @@ endforeach()
 foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_GENERATIVE_PROCEDURAL})
     get_testfile_and_labels(all_labels test_filename ${script})
     mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     mayaUsd_get_unittest_target(target ${test_filename})
     mayaUsd_add_test(${target}
         INTERACTIVE
@@ -382,6 +412,7 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_GENERATIVE_PROCEDURAL})
         ENV
             "HDGP_INCLUDE_DEFAULT_RESOLVER=1"
             ${mode_env}
+            ${secondary_env}
     )
 
     # Assign a CTest label to these tests for easy filtering.
@@ -393,6 +424,7 @@ endforeach()
 foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES})    
     get_testfile_and_labels(all_labels test_filename ${script})
     mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     mayaUsd_get_unittest_target(target ${test_filename})
     mayaUsd_add_test(${target}
         INTERACTIVE
@@ -401,6 +433,7 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES})
             "MAYA_DEFAULT_SURFACE_SHADER=standardSurface"
             "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
             ${mode_env}
+            ${secondary_env}
     )
 
     # Add a ctest label to these tests for easy filtering.
@@ -412,6 +445,7 @@ endforeach()
 foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE})
     get_testfile_and_labels(all_labels test_filename ${script})
     mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     mayaUsd_get_unittest_target(target ${test_filename})
     mayaUsd_add_test(${target}
         INTERACTIVE
@@ -421,6 +455,7 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE})
             "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
             "MAYAHYDRA_RENDER_ITEM_OVERRIDE=0"
             ${mode_env}
+            ${secondary_env}
     )
 
     # Add a ctest label to these tests for easy filtering.
@@ -445,12 +480,14 @@ function(mayaHydra_add_legacy_mode_test script name_suffix)
         return()
     endif()
     mayaUsd_get_unittest_target(target ${test_filename})
+    mayaHydra_secondary_graphics_env(secondary_env ${test_filename})
     set(target "${target}${name_suffix}_legacy")
     mayaUsd_add_test(${target}
         INTERACTIVE
         PYTHON_SCRIPT ${test_filename}
         ENV
             "MAYAHYDRA_SELECTION_HIGHLIGHT_MODE=legacy"
+            ${secondary_env}
             ${ARGN}
     )
     apply_labels_to_test("${all_labels}" ${target})

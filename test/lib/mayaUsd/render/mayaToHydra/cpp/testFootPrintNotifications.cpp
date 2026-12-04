@@ -55,7 +55,8 @@ bool IsFootPrintMeshPath(const SdfPath& path)
 // Each frame pass has its own terminal scene index. Pass filtering keeps the paths of the prims
 // it filters out but returns them with an empty type and drops their dirty notifications, so
 // pick the terminal scene index where the footprint has a type: a mesh, or basis curves in
-// bounding box display mode.
+// bounding box display mode. It is used to find the footprint prim paths and the scene indices
+// upstream of it.
 HdSceneIndexBaseRefPtr FindFootPrintTerminalSceneIndex()
 {
     return FindTerminalSceneIndexWithPrim(
@@ -161,7 +162,8 @@ TEST(FootPrintNotifications, shadedSelectionWithoutLegacyHighlightSendsNoColorDi
 }
 
 // Deselecting a footprint that is not the lead object changes no lead, so only the
-// selection-state color dirty can refresh its wireframe color.
+// selection-state color dirty can refresh its wireframe color. The dirty is counted where it is
+// emitted: a render delegate's terminal scene index, such as HdFlash's, may absorb geometry dirties.
 TEST(FootPrintNotifications, wireframeNonLeadDeselectDirtiesWireframeColor)
 {
     const HdSceneIndexBaseRefPtr sceneIndex = FindFootPrintTerminalSceneIndex();
@@ -169,10 +171,13 @@ TEST(FootPrintNotifications, wireframeNonLeadDeselectDirtiesWireframeColor)
         << "No terminal scene index has the footprint as a mesh or as bounding box curves.";
     const SdfPathVector meshPaths = GetFootPrintMeshPaths(sceneIndex);
     ASSERT_EQ(meshPaths.size(), 2u);
+    const HdSceneIndexBaseRefPtr dirtySelectionColorsSceneIndex
+        = FindDirtySelectionColorsSceneIndex(sceneIndex);
+    ASSERT_TRUE(dirtySelectionColorsSceneIndex);
 
     ExecuteAndRefresh("select -replace " + kFootPrintShapeName + "; select -add " + kCubeName);
 
-    SceneIndexNotificationsAccumulator accumulator(sceneIndex);
+    SceneIndexNotificationsAccumulator accumulator(dirtySelectionColorsSceneIndex);
     ExecuteAndRefresh("select -deselect " + kFootPrintShapeName);
 
     for (const auto& meshPath : meshPaths) {
