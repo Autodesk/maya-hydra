@@ -22,13 +22,13 @@
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/usd/errors.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdlib>
-#include <stdexcept>
 #include <string>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -53,7 +53,7 @@ public:
     HD_DECLARE_DATASOURCE(ThrowingBoolDataSource);
 
     VtValue GetValue(Time shutterOffset) override { return VtValue(GetTypedValue(shutterOffset)); }
-    bool    GetTypedValue(Time) override { throw std::runtime_error("Used expired prim"); }
+    bool    GetTypedValue(Time) override { throw UsdExpiredPrimAccessError("Used expired prim"); }
     bool    GetContributingSampleTimesForInterval(Time, Time, std::vector<Time>*) override
     {
         return false;

@@ -25,9 +25,8 @@
 #include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/selectionsSchema.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/usd/errors.h>
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
-
-#include <exception>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -216,7 +215,7 @@ void UnloadedPayloadBoundsSceneIndex::_UpdateTracking(const SdfPath& primPath)
         isUnloadedRoot = prim.dataSource && !isLoaded(prim.dataSource)
             && isLoaded(GetInputSceneIndex()->GetPrim(primPath.GetParentPath()).dataSource);
         hasExtent = isUnloadedRoot && hasValidExtent(prim.dataSource);
-    } catch (const std::exception&) {
+    } catch (const UsdExpiredPrimAccessError&) {
         return;
     }
 
