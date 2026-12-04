@@ -1282,10 +1282,16 @@ void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
     if (_isTearingDown || _adaptersWithDeferredDirty.empty()) {
         return;
     }
+    MH_PROFILE_FUNCTION();
+
     // Value changes deferred from node-dirty (Attribute Editor drag steps, driven plugs, time
     // changes): the values are in Maya by now, so the dirties can go out before Hydra syncs.
     std::unordered_set<SdfPath, SdfPath::Hash> ids;
     ids.swap(_adaptersWithDeferredDirty);
+
+    // Send them as one DirtyPrims notice rather than one per adapter: each notice goes through
+    // the whole scene index chain.
+    const Fvp::DirtyNotifier::DirtyBatchGuard dirtyBatchGuard(*this);
     for (const auto& id : ids) {
         _GetValue<MayaHydraAdapter, bool>(
             id,

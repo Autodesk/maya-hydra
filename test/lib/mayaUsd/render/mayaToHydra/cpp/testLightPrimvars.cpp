@@ -499,6 +499,87 @@ TEST(LightPrimvars, NestedSetAttrDirtiesAfterOuterValueIsStored)
            "disabled: the light was not dirtied once useDepthMapShadows was stored";
 }
 
+// What: light dirties deferred to the next draw go out as one notice, not one per light
+//       (HYDRA-2778): each notice goes through the whole scene index chain.
+// How: three spot lights whose intensity is driven by one node (set up by the Python test); set
+//      the driver, refresh, and record how many light entries each dirty notice carried.
+// Expect: a single notice, carrying the three lights.
+TEST(LightPrimvars, DrivenLightsAreDirtiedInOneNotice)
+{
+    const std::string kLightNamePart = "batchSpot";
+    const std::string kDriverPlug = "batchDriver.input1X";
+    const size_t      kLightCount = 3;
+
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    ASSERT_GT(sceneIndices.size(), 0u);
+
+    const std::string rendererName = GetActiveRendererName();
+    ASSERT_FALSE(rendererName.empty()) << "No Hydra viewport found to determine the renderer";
+    const TfToken lightType = IsStormRendererName(rendererName) ? HdPrimTypeTokens->simpleLight
+                                                                : HdPrimTypeTokens->sphereLight;
+
+    HdSceneIndexBaseRefPtr sceneIndexWithLight
+        = FindTerminalSceneIndexWithPrim(sceneIndices, kLightNamePart, lightType);
+    ASSERT_TRUE(sceneIndexWithLight) << "No " << kLightNamePart << " light prim of type "
+                                     << lightType.GetText() << " (renderer '" << rendererName << "')";
+    auto mayaSceneIndex = FindMayaHydraSceneIndex(sceneIndexWithLight);
+    ASSERT_TRUE(mayaSceneIndex) << "MayaHydraSceneIndex not found in scene index tree";
+
+    // A first driven change, drawn: the lights are read, so the next change propagates.
+    MGlobal::executeCommand(("setAttr \"" + kDriverPlug + "\" 2").c_str());
+    MGlobal::executeCommand("refresh");
+
+    // Light entries per dirty notice.
+    class LightNoticeCounter : public HdSceneIndexObserver
+    {
+    public:
+        LightNoticeCounter(HdSceneIndexBaseRefPtr sceneIndex, const std::string& namePart)
+            : _sceneIndex(sceneIndex)
+            , _namePart(namePart)
+        {
+            _sceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+        }
+        ~LightNoticeCounter() override
+        {
+            _sceneIndex->RemoveObserver(HdSceneIndexObserverPtr(this));
+        }
+        void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries&) override { }
+        void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+        void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+        void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries& entries) override
+        {
+            size_t count = 0;
+            for (const auto& entry : entries) {
+                if (entry.primPath.GetString().find(_namePart) != std::string::npos
+                    && entry.dirtyLocators.Intersects(HdLightSchema::GetDefaultLocator())) {
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                lightEntriesPerNotice.push_back(count);
+            }
+        }
+        std::vector<size_t> lightEntriesPerNotice;
+
+    private:
+        HdSceneIndexBaseRefPtr _sceneIndex;
+        const std::string      _namePart;
+    };
+
+    LightNoticeCounter counter(mayaSceneIndex, kLightNamePart);
+    MGlobal::executeCommand(("setAttr \"" + kDriverPlug + "\" 3").c_str());
+    MGlobal::executeCommand("refresh");
+
+    size_t total = 0;
+    for (size_t count : counter.lightEntriesPerNotice) {
+        total += count;
+    }
+    ASSERT_EQ(total, kLightCount) << "Each driven light must be dirtied exactly once";
+    EXPECT_EQ(counter.lightEntriesPerNotice.size(), 1u)
+        << "The " << kLightCount << " light dirties were sent in "
+        << counter.lightEntriesPerNotice.size() << " notices instead of one";
+}
+
 // What: light param attributes list must match the adapter's attribute usage.
 // How: compare an expected list against the adapter's param attribute set.
 // Expect: all attributes used by the light adapter logic are present in the set.

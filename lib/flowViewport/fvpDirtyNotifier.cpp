@@ -94,10 +94,18 @@ void DirtyNotifier::beginDirtyBatch(PXR_NS::HdRetainedSceneIndex& batchingSceneI
 
 void DirtyNotifier::commitDirtyBatch()
 {
-    if (_sBatchingSceneIndex) {
-        _sBatchingSceneIndex->DirtyPrims(_sPendingDirtyEntries);
-        _sBatchingSceneIndex = nullptr;
-        _sPendingDirtyEntries.clear();
+    if (!_sBatchingSceneIndex) {
+        return;
+    }
+    // End the batch before sending it: an observer may dirty a prim while it handles the notice
+    // (some renderers read a prim as soon as it is dirtied), and that dirty must be sent, not
+    // added to the entries that are cleared below.
+    const TfWeakPtr<HdRetainedSceneIndex> sceneIndex = _sBatchingSceneIndex;
+    _sBatchingSceneIndex = nullptr;
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    entries.swap(_sPendingDirtyEntries);
+    if (!entries.empty()) {
+        sceneIndex->DirtyPrims(entries);
     }
 }
 

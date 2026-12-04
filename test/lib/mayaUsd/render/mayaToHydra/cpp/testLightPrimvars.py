@@ -107,6 +107,23 @@ class TestLightPrimvars(mtohUtils.MayaHydraBaseTestCase):
         with PluginLoaded('mayaHydraCppTests'):
             cmds.mayaHydraCppTest(f="LightPrimvars.NestedSetAttrDirtiesAfterOuterValueIsStored")
 
+    # What: light dirties deferred to the next draw are sent as one notice, not one per light.
+    # How: three spot lights whose intensity is driven by one multiplyDivide node, then run the
+    #      C++ test that sets the driver and counts the dirty notices carrying the lights.
+    # Expect: one notice with the three lights.
+    def test_drivenLightsAreDirtiedInOneNotice(self):
+        cmds.file(new=True, force=True)
+        driver = cmds.createNode('multiplyDivide', name='batchDriver')
+        cmds.setAttr(driver + '.input1X', 1.0)
+        cmds.setAttr(driver + '.input2X', 1.0)
+        for i in range(3):
+            shape = cmds.spotLight(name='batchSpot%d' % (i + 1))
+            cmds.connectAttr(driver + '.outputX', shape + '.intensity')
+        self.setTestRenderer()
+        cmds.refresh()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="LightPrimvars.DrivenLightsAreDirtiedInOneNotice")
+
     # What: the light param attribute list stays in sync with the adapter's attribute usage.
     # How: run the C++ test that compares the expected list against the adapter's set.
     # Expect: every attribute read by the light adapter is present in the param list.
