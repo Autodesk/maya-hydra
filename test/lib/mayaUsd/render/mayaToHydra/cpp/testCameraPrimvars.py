@@ -52,6 +52,15 @@ class TestCameraPrimvars(mtohUtils.MayaHydraBaseTestCase):
         with PluginLoaded('mayaHydraCppTests'):
             cmds.mayaHydraCppTest(f="CameraPrimvars.FocalLengthUpdateNoDuplicatePrimvarsDirty")
 
+    # What: a camera param change must not be announced before the new value can be read.
+    # How: build the scene, then run the C++ test that reads the camera synchronously from a
+    # scene index observer while a focalLength change is announced.
+    # Expect: every read during the notification returns the new focal length.
+    def test_paramValueIsReadableWhenDirtied(self):
+        self.setupScene()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="CameraPrimvars.ParamValueIsReadableWhenDirtied")
+
     # What: param attribute list must match the attributes read by GetCameraParamValue.
     # How: build the scene, then run the C++ consistency test.
     # Expect: all attributes used by GetCameraParamValue are in the param list.

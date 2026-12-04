@@ -37,6 +37,23 @@ const char* kMaterialSgName = "dirtyMaterialSG";
 
 const char* kDynamicAttrName = "extDirty";
 
+size_t CountDirtiesSince(
+    const SceneIndexNotificationsAccumulator& accumulator,
+    size_t                                    startIndex,
+    const std::string&                        primName,
+    const HdDataSourceLocator&                locator)
+{
+    const auto& entries = accumulator.GetDirtiedPrimEntries();
+    size_t      count = 0;
+    for (size_t i = startIndex; i < entries.size(); ++i) {
+        if (entries[i].primPath.GetName() == primName
+            && entries[i].dirtyLocators.Intersects(locator)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 bool HasDirtySince(
     const SceneIndexNotificationsAccumulator& accumulator,
     size_t                                    startIndex,
@@ -152,6 +169,29 @@ TEST(MaterialDirtying, testShaderColorUpdatesMaterialNetwork)
         << "diffuseColor not found in the material network, or not a GfVec3f: " << diffuseColor;
     EXPECT_TRUE(GfIsClose(diffuseColor.UncheckedGet<GfVec3f>(), GfVec3f(1.0f, 0.0f, 0.0f), 1e-6))
         << "Expected red, got " << diffuseColor.UncheckedGet<GfVec3f>();
+}
+
+// What: one setAttr on a surface shader input should dirty the material once. Maya sends
+//       node-dirty and then attribute-changed for it; a renderer that rebuilds the material on
+//       every material dirty (Flash) would otherwise rebuild it twice.
+// How: set the lambert diffuse with setAttr, refresh, then count the material dirties of the
+//      shading group material prim.
+// Expect: exactly one material dirty.
+TEST(MaterialDirtying, testShaderSetAttrDirtiesMaterialOnce)
+{
+    auto mayaSceneIndex = FindMayaSceneIndexWithMaterial();
+    ASSERT_TRUE(mayaSceneIndex) << "Material prim " << kMaterialSgName << " not found";
+
+    SceneIndexNotificationsAccumulator notifsAccumulator(mayaSceneIndex);
+    const size_t startIndex = notifsAccumulator.GetDirtiedPrimEntries().size();
+
+    ASSERT_TRUE(ExecuteAndRefresh(std::string("setAttr ") + kMaterialName + ".diffuse 0.3;"));
+
+    EXPECT_EQ(
+        CountDirtiesSince(
+            notifsAccumulator, startIndex, kMaterialSgName, HdMaterialSchema::GetDefaultLocator()),
+        1u)
+        << DescribeDirtyPrimEntriesSince(notifsAccumulator, startIndex);
 }
 
 // What: a node-dirty on a dynamic attribute of the surface shader, without an attribute-changed

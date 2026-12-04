@@ -365,6 +365,10 @@ void BatchRenderer::_ExecuteHydraBatchRenderFrame()
         // viewport rendering and has no effect on batch rendering.
         TF_AXIOM(_mayaHydraSceneIndex->useMeshAdapter());
 
+        // Send the camera, light and material dirties deferred since the previous frame (animated or
+        // driven parameters): the batch renderer doesn't call FlushPendingUpdates().
+        _mayaHydraSceneIndex->FlushDeferredAdapterDirties();
+
         // Update shadow collection for lights
         _mayaHydraSceneIndex->UpdateLightsShadowCollection();
     }

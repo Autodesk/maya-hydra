@@ -45,6 +45,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     # Enabled on Maya 2027 Windows and Linux, disabled elsewhere.
     testMayaLights.py|disabledOn:maya2026:HYDRA-1940|disabledOn:mayaGt2027:HYDRA-1940|disabledOn:maya2027,osx:HYDRA-1940
     testUSDLights.py
+    testInteractiveParamEdits.py
     testUsdAreaLightGizmos.py
     testUVandUDIM.py|disabled:HYDRA-2709,AGP-734 # This test fails everywhere as of 2026-11-05, but when AGP-734 is fixed convert to disabledOn:mayaLe2027:HYDRA-2709.
 	testPurposeRenderTag.py

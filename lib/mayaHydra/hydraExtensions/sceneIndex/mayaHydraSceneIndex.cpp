@@ -1279,6 +1279,34 @@ MayaHydraSceneIndex::LightDagPathMap MayaHydraSceneIndex::GetGlobalLightPaths() 
     return allLightPaths;
 }
 
+void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
+{
+    if (_isTearingDown || _adaptersWithDeferredDirty.empty()) {
+        return;
+    }
+    MH_PROFILE_FUNCTION();
+
+    // Value changes deferred from node-dirty (Attribute Editor drag steps, driven plugs, time
+    // changes): the values are in Maya by now, so the dirties can go out before Hydra syncs.
+    std::unordered_set<SdfPath, SdfPath::Hash> ids;
+    ids.swap(_adaptersWithDeferredDirty);
+
+    // Send them as one DirtyPrims notice rather than one per adapter: each notice goes through
+    // the whole scene index chain.
+    const Fvp::DirtyNotifier::DirtyBatchGuard dirtyBatchGuard(*this);
+    for (const auto& id : ids) {
+        _GetValue<MayaHydraAdapter, bool>(
+            id,
+            [](MayaHydraAdapter* a) {
+                a->FlushDeferredDirty();
+                return true;
+            },
+            _cameraAdapters,
+            _lightAdapters,
+            _materialAdapters);
+    }
+}
+
 void MayaHydraSceneIndex::FlushPendingUpdates()
 {
     if (_isTearingDown) {
@@ -1286,6 +1314,8 @@ void MayaHydraSceneIndex::FlushPendingUpdates()
     }
 
     _renderCollectionChanged = false;
+
+    FlushDeferredAdapterDirties();
 
     if (!_materialTagsChanged.empty()) {
         if (IsHdSt()) {
@@ -1661,6 +1691,16 @@ void MayaHydraSceneIndex::RemoveAdapter(const SdfPath& id)
             _customAdapters)) {
         TF_WARN("MayaHydraSceneIndex::RemoveAdapter(%s) -- Adapter does not exists", id.GetText());
     }
+}
+
+void MayaHydraSceneIndex::AddAdapterWithDeferredDirty(const SdfPath& id)
+{
+    if (_isTearingDown) {
+        return;
+    }
+    // A set: many animated cameras, lights and materials can be dirtied each frame, and a script can set
+    // values many times between two renders, so a lookup must not depend on their number.
+    _adaptersWithDeferredDirty.insert(id);
 }
 
 void MayaHydraSceneIndex::RecreateAdapterOnIdle(const SdfPath& id, const MObject& obj)

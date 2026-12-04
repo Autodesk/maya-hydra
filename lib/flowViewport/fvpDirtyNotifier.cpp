@@ -45,6 +45,8 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 
+#include <utility>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace FVP_NS_DEF {
@@ -92,10 +94,18 @@ void DirtyNotifier::beginDirtyBatch(PXR_NS::HdRetainedSceneIndex& batchingSceneI
 
 void DirtyNotifier::commitDirtyBatch()
 {
-    if (_sBatchingSceneIndex) {
-        _sBatchingSceneIndex->DirtyPrims(_sPendingDirtyEntries);
-        _sBatchingSceneIndex = nullptr;
-        _sPendingDirtyEntries.clear();
+    if (!_sBatchingSceneIndex) {
+        return;
+    }
+    // End the batch before sending it: an observer may dirty a prim while it handles the notice
+    // (some renderers read a prim as soon as it is dirtied), and that dirty must be sent, not
+    // added to the entries that are cleared below.
+    const TfWeakPtr<HdRetainedSceneIndex> sceneIndex = _sBatchingSceneIndex;
+    _sBatchingSceneIndex = nullptr;
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    entries.swap(_sPendingDirtyEntries);
+    if (!entries.empty()) {
+        sceneIndex->DirtyPrims(entries);
     }
 }
 
@@ -112,6 +122,19 @@ DirtyNotifier::DirtyBatchGuard::~DirtyBatchGuard()
 DirtyNotifier& DirtyNotifier::_append(const HdDataSourceLocator& locator)
 {
     _locators.append(locator);
+    return *this;
+}
+
+HdDataSourceLocatorSet DirtyNotifier::takeLocators()
+{
+    HdDataSourceLocatorSet locators;
+    std::swap(locators, _locators);
+    return locators;
+}
+
+DirtyNotifier& DirtyNotifier::dirtyLocators(const HdDataSourceLocatorSet& locators)
+{
+    _locators.insert(locators);
     return *this;
 }
 

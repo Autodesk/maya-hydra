@@ -18,8 +18,10 @@
 #include <mayaHydraLib/adapters/lightAdapter.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
 
+#include <pxr/imaging/hd/light.h>
 #include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 
 #include <maya/MGlobal.h>
@@ -128,6 +130,72 @@ size_t CountPrimvarsDirtyEntriesSince(
     }
     return count;
 }
+
+// Reads the light's shadowEnable param from \p sceneIndex. Returns false if it can't be read.
+bool ReadShadowEnable(const HdSceneIndexBase& sceneIndex, const SdfPath& primPath, bool* outValue)
+{
+    const HdSceneIndexPrim prim = sceneIndex.GetPrim(primPath);
+    if (!prim.dataSource) {
+        return false;
+    }
+    const HdLightSchema lightSchema = HdLightSchema::GetFromParent(prim.dataSource);
+    if (!lightSchema) {
+        return false;
+    }
+    const HdSampledDataSourceHandle ds
+        = HdSampledDataSource::Cast(lightSchema.GetContainer()->Get(HdLightTokens->shadowEnable));
+    if (!ds) {
+        return false;
+    }
+    const VtValue value = ds->GetValue(0.0f);
+    if (!value.IsHolding<bool>()) {
+        return false;
+    }
+    *outValue = value.UncheckedGet<bool>();
+    return true;
+}
+
+// Reads the light's shadowEnable param at the time of each light dirty notice, the way an
+// observer that re-reads a prim as soon as it is dirtied does (Flash re-reads lights in
+// _PrimsDirtied).
+class SynchronousShadowEnableObserver : public HdSceneIndexObserver
+{
+public:
+    SynchronousShadowEnableObserver(HdSceneIndexBaseRefPtr sceneIndex, const SdfPath& primPath)
+        : _sceneIndex(sceneIndex)
+        , _primPath(primPath)
+    {
+        _sceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+    }
+    ~SynchronousShadowEnableObserver() override
+    {
+        _sceneIndex->RemoveObserver(HdSceneIndexObserverPtr(this));
+    }
+
+    const std::vector<bool>& GetReads() const { return _reads; }
+
+    void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries&) override { }
+    void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+    void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+    void PrimsDirtied(const HdSceneIndexBase& sender, const DirtiedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            if (entry.primPath != _primPath
+                || !entry.dirtyLocators.Intersects(HdLightSchema::GetDefaultLocator())) {
+                continue;
+            }
+            bool value = false;
+            if (ReadShadowEnable(sender, _primPath, &value)) {
+                _reads.push_back(value);
+            }
+        }
+    }
+
+private:
+    HdSceneIndexBaseRefPtr _sceneIndex;
+    const SdfPath          _primPath;
+    std::vector<bool>      _reads;
+};
 
 } // namespace
 
@@ -360,6 +428,158 @@ TEST(LightPrimvars, ShadowMapParamsRoundTrip)
     EXPECT_FLOAT_EQ(blur.UncheckedGet<float>(), 4.0f / 1024.0f);
 }
 
+// What: when Maya sets a second attribute from inside a setAttr, the light must still be dirtied
+//       once the outer value is stored (HYDRA-2778). Setting useDepthMapShadows on a spot light
+//       with ray trace shadows makes Maya turn useRayTraceShadows off from inside the set; the
+//       attribute-changed message of that inner set comes first, while useDepthMapShadows is
+//       still off, and sends the dirty both node-dirty messages deferred. Without another dirty
+//       from the outer message, an observer that reads the light as soon as it is dirtied keeps
+//       "shadows disabled".
+// How: spot light with ray trace shadows on; observe the light prim; setAttr useDepthMapShadows
+//      1; compare the last value the observer read while a dirty notice was delivered with the
+//      value read once the set is complete.
+// Expect: Maya turned useRayTraceShadows off (the nested set happened), shadows are enabled
+//         after the set, and the last synchronous read says so too.
+TEST(LightPrimvars, NestedSetAttrDirtiesAfterOuterValueIsStored)
+{
+    const std::string lightShapeFull
+        = GetOptionVarOrDefault(kLightShapeOptionVar, kSpotLightShapeFallback);
+    const std::string shapeNamePart = GetShapeNameFromFullPath(lightShapeFull);
+
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    ASSERT_GT(sceneIndices.size(), 0u);
+
+    // Under Storm a Maya spot light is translated to a simpleLight prim; other renderers
+    // get a sphereLight (see MayaHydraSpotLightAdapter::LightType).
+    const std::string rendererName = GetActiveRendererName();
+    ASSERT_FALSE(rendererName.empty()) << "No Hydra viewport found to determine the renderer";
+    const TfToken lightType = IsStormRendererName(rendererName) ? HdPrimTypeTokens->simpleLight
+                                                                : HdPrimTypeTokens->sphereLight;
+
+    HdSceneIndexBaseRefPtr sceneIndexWithLight
+        = FindTerminalSceneIndexWithPrim(sceneIndices, shapeNamePart, lightType);
+    ASSERT_TRUE(sceneIndexWithLight)
+        << "Spot light prim of type " << lightType.GetText()
+        << " not found in scene index (renderer '" << rendererName << "')";
+    auto mayaSceneIndex = FindMayaHydraSceneIndex(sceneIndexWithLight);
+    ASSERT_TRUE(mayaSceneIndex) << "MayaHydraSceneIndex not found in scene index tree";
+
+    SceneIndexInspector inspector(mayaSceneIndex);
+    PrimEntriesVector   foundPrims
+        = inspector.FindPrims(CreatePrimPredicate(shapeNamePart, lightType), 1);
+    ASSERT_GE(foundPrims.size(), 1u);
+    const SdfPath lightPrimPath = foundPrims.front().primPath;
+
+    // Start with ray trace shadows on (Maya turns depth map shadows off), then flush, so the
+    // next set is the only pending change.
+    MGlobal::executeCommand(("setAttr \"" + lightShapeFull + ".useRayTraceShadows\" 1").c_str());
+    MGlobal::executeCommand("refresh");
+    bool before = false;
+    ASSERT_TRUE(ReadShadowEnable(*mayaSceneIndex, lightPrimPath, &before))
+        << "The light prim has no shadowEnable param";
+    ASSERT_TRUE(before) << "The test needs shadows enabled before the set";
+
+    SynchronousShadowEnableObserver observer(mayaSceneIndex, lightPrimPath);
+    MGlobal::executeCommand(("setAttr \"" + lightShapeFull + ".useDepthMapShadows\" 1").c_str());
+    MGlobal::executeCommand("refresh");
+
+    int rayTraceAfter = 1;
+    MGlobal::executeCommand(
+        ("getAttr \"" + lightShapeFull + ".useRayTraceShadows\"").c_str(), rayTraceAfter);
+    ASSERT_EQ(rayTraceAfter, 0)
+        << "Maya did not turn useRayTraceShadows off: the nested set this test needs did not happen";
+    bool after = false;
+    ASSERT_TRUE(ReadShadowEnable(*mayaSceneIndex, lightPrimPath, &after));
+    ASSERT_TRUE(after) << "The test needs shadows enabled after the set";
+
+    ASSERT_FALSE(observer.GetReads().empty()) << "The light was never dirtied";
+    EXPECT_EQ(observer.GetReads().back(), after)
+        << "After " << observer.GetReads().size()
+        << " dirty notice(s), the last read while a notice was delivered says shadows are "
+           "disabled: the light was not dirtied once useDepthMapShadows was stored";
+}
+
+// What: light dirties deferred to the next draw go out as one notice, not one per light
+//       (HYDRA-2778): each notice goes through the whole scene index chain.
+// How: three spot lights whose intensity is driven by one node (set up by the Python test); set
+//      the driver, refresh, and record how many light entries each dirty notice carried.
+// Expect: a single notice, carrying the three lights.
+TEST(LightPrimvars, DrivenLightsAreDirtiedInOneNotice)
+{
+    const std::string kLightNamePart = "batchSpot";
+    const std::string kDriverPlug = "batchDriver.input1X";
+    const size_t      kLightCount = 3;
+
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    ASSERT_GT(sceneIndices.size(), 0u);
+
+    const std::string rendererName = GetActiveRendererName();
+    ASSERT_FALSE(rendererName.empty()) << "No Hydra viewport found to determine the renderer";
+    const TfToken lightType = IsStormRendererName(rendererName) ? HdPrimTypeTokens->simpleLight
+                                                                : HdPrimTypeTokens->sphereLight;
+
+    HdSceneIndexBaseRefPtr sceneIndexWithLight
+        = FindTerminalSceneIndexWithPrim(sceneIndices, kLightNamePart, lightType);
+    ASSERT_TRUE(sceneIndexWithLight) << "No " << kLightNamePart << " light prim of type "
+                                     << lightType.GetText() << " (renderer '" << rendererName << "')";
+    auto mayaSceneIndex = FindMayaHydraSceneIndex(sceneIndexWithLight);
+    ASSERT_TRUE(mayaSceneIndex) << "MayaHydraSceneIndex not found in scene index tree";
+
+    // A first driven change, drawn: the lights are read, so the next change propagates.
+    MGlobal::executeCommand(("setAttr \"" + kDriverPlug + "\" 2").c_str());
+    MGlobal::executeCommand("refresh");
+
+    // Light entries per dirty notice.
+    class LightNoticeCounter : public HdSceneIndexObserver
+    {
+    public:
+        LightNoticeCounter(HdSceneIndexBaseRefPtr sceneIndex, const std::string& namePart)
+            : _sceneIndex(sceneIndex)
+            , _namePart(namePart)
+        {
+            _sceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+        }
+        ~LightNoticeCounter() override
+        {
+            _sceneIndex->RemoveObserver(HdSceneIndexObserverPtr(this));
+        }
+        void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries&) override { }
+        void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+        void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+        void PrimsDirtied(const HdSceneIndexBase&, const DirtiedPrimEntries& entries) override
+        {
+            size_t count = 0;
+            for (const auto& entry : entries) {
+                if (entry.primPath.GetString().find(_namePart) != std::string::npos
+                    && entry.dirtyLocators.Intersects(HdLightSchema::GetDefaultLocator())) {
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                lightEntriesPerNotice.push_back(count);
+            }
+        }
+        std::vector<size_t> lightEntriesPerNotice;
+
+    private:
+        HdSceneIndexBaseRefPtr _sceneIndex;
+        const std::string      _namePart;
+    };
+
+    LightNoticeCounter counter(mayaSceneIndex, kLightNamePart);
+    MGlobal::executeCommand(("setAttr \"" + kDriverPlug + "\" 3").c_str());
+    MGlobal::executeCommand("refresh");
+
+    size_t total = 0;
+    for (size_t count : counter.lightEntriesPerNotice) {
+        total += count;
+    }
+    ASSERT_EQ(total, kLightCount) << "Each driven light must be dirtied exactly once";
+    EXPECT_EQ(counter.lightEntriesPerNotice.size(), 1u)
+        << "The " << kLightCount << " light dirties were sent in "
+        << counter.lightEntriesPerNotice.size() << " notices instead of one";
+}
+
 // What: light param attributes list must match the adapter's attribute usage.
 // How: compare an expected list against the adapter's param attribute set.
 // Expect: all attributes used by the light adapter logic are present in the set.
@@ -380,6 +600,11 @@ TEST(LightPrimvars, ParamAttributesMatchGetLogic)
         // Shadow-related Arnold attrs (affect GetShadowsEnabled / light behavior)
         "aiCastVolumetricShadows", "aiVolumeSamples", "aiCastShadows",
         "useDepthMapShadows", "useRayTraceShadows",
+        // Read through MFn*Light methods: MFnSpotLight::penumbraAngle() (spotLightAdapter.cpp
+        // GetSpotCutoffAndSoftness, RenderMan light network) and MFnNonExtendedLight::shadowRadius()
+        // (lightRadius attribute, shadow blur in spotLightAdapter.cpp and
+        // directionalLightAdapter.cpp).
+        "penumbraAngle", "lightRadius",
     };
 
     const auto& paramAttrs = MayaHydraLightAdapter::GetLightParamAttributeNamesForTest();

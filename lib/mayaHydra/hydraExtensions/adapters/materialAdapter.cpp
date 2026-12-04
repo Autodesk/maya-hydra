@@ -355,14 +355,9 @@ private:
         MPlug&                         otherPlug,
         void*                          clientData)
     {
-        TF_UNUSED(msg);
         TF_UNUSED(otherPlug);
         auto* adapter = reinterpret_cast<MayaHydraShadingEngineAdapter*>(clientData);
         if (MayaHydraAdapter::ShouldSkipHydraUpdates(adapter->GetMayaHydraSceneIndex())) {
-            return;
-        }
-        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(plug)) {
-            adapter->MaybeMarkPrimvarDirtyForAttributeChange(plug);
             return;
         }
         if (adapter->_surfaceShaderType == _tokens->MaterialXSurfaceShader) {
@@ -373,11 +368,34 @@ private:
                 adapter->_RegisterMaterialXDocument();
             }
         }
+        // A value set: _ShaderPlugDirtyCallback deferred its dirty, and this message comes once
+        // the value is stored, so send that dirty now and nothing more (dirtying again would make
+        // a renderer that rebuilds the material on every dirty, like Flash, rebuild it twice).
+        // Connections and attributes added, removed or renamed still dirty below. So does a
+        // value set with nothing deferred: an attribute-changed message nested in this set
+        // already sent it, before this value was stored (see
+        // MayaHydraAdapter::FlushDeferredDirty).
+        const auto structureMask = static_cast<MNodeMessage::AttributeMessage>(
+            MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken
+            | MNodeMessage::kAttributeAdded | MNodeMessage::kAttributeRemoved
+            | MNodeMessage::kAttributeRenamed | MNodeMessage::kAttributeArrayAdded
+            | MNodeMessage::kAttributeArrayRemoved);
+        if ((msg & MNodeMessage::kAttributeSet) && adapter->FlushDeferredDirty()
+            && !(msg & structureMask)) {
+            return;
+        }
+        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(plug)) {
+            adapter->MaybeMarkPrimvarDirtyForAttributeChange(plug);
+            return;
+        }
         adapter->_DirtySurfaceShaderMaterial();
     }
     // Interactive edits (e.g. dragging an Attribute Editor slider) only send node-dirty until the
     // drag ends, so value changes must be picked up here to reach the frames Maya draws during
     // the drag. Upstream changes (e.g. a texture node feeding baseColor) also land here.
+    // Maya sends this message before it stores a new value, and a driven input can be driven by
+    // a value that is not stored yet either, so the dirty is always deferred (HYDRA-2778, see
+    // MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
     static void _ShaderPlugDirtyCallback(MObject& node, MPlug& plug, void* clientData)
     {
         TF_UNUSED(node);
@@ -385,6 +403,7 @@ private:
         if (MayaHydraAdapter::ShouldSkipHydraUpdates(adapter->GetMayaHydraSceneIndex())) {
             return;
         }
+        const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
         const MPlug topPlug = MayaHydra::GetTopPlug(plug);
         // Dirty propagation also reaches the shader outputs (e.g. outColor); one input change
         // must dirty once.
@@ -401,7 +420,11 @@ private:
 
     void _DirtySurfaceShaderMaterial()
     {
-        MayaHydra::DirtyNotifier(this).dirtyMaterial();
+        {
+            MayaHydra::DirtyNotifier notifier(this);
+            notifier.dirtyMaterial();
+            SendDirty(notifier);
+        }
         if (GetMayaHydraSceneIndex()->IsHdSt()) {
             GetMayaHydraSceneIndex()->MaterialTagChanged(GetID());
         }
