@@ -360,15 +360,6 @@ private:
         if (MayaHydraAdapter::ShouldSkipHydraUpdates(adapter->GetMayaHydraSceneIndex())) {
             return;
         }
-        // A setAttr sends this message once the value is stored: send what
-        // _ShaderPlugDirtyCallback deferred.
-        if (msg & MNodeMessage::kAttributeSet) {
-            adapter->FlushDeferredDirty();
-        }
-        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(plug)) {
-            adapter->MaybeMarkPrimvarDirtyForAttributeChange(plug);
-            return;
-        }
         if (adapter->_surfaceShaderType == _tokens->MaterialXSurfaceShader) {
             const MPlug   topPlug = MayaHydra::GetTopPlug(plug);
             const MString attrName = MFnAttribute(topPlug.attribute()).name();
@@ -376,6 +367,25 @@ private:
             if (attrName == _tokens->stack.GetText() || attrShortName == _tokens->up.GetText()) {
                 adapter->_RegisterMaterialXDocument();
             }
+        }
+        // A value set: _ShaderPlugDirtyCallback deferred its dirty, and this message comes once
+        // the value is stored, so send that dirty now and nothing more (dirtying again would make
+        // a renderer that rebuilds the material on every dirty, like Flash, rebuild it twice).
+        // Connections and attributes added, removed or renamed still dirty below.
+        const auto structureMask = static_cast<MNodeMessage::AttributeMessage>(
+            MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken
+            | MNodeMessage::kAttributeAdded | MNodeMessage::kAttributeRemoved
+            | MNodeMessage::kAttributeRenamed | MNodeMessage::kAttributeArrayAdded
+            | MNodeMessage::kAttributeArrayRemoved);
+        if (msg & MNodeMessage::kAttributeSet) {
+            adapter->FlushDeferredDirty();
+            if (!(msg & structureMask)) {
+                return;
+            }
+        }
+        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(plug)) {
+            adapter->MaybeMarkPrimvarDirtyForAttributeChange(plug);
+            return;
         }
         adapter->_DirtySurfaceShaderMaterial();
     }
