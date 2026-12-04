@@ -1277,6 +1277,13 @@ MayaHydraSceneIndex::LightDagPathMap MayaHydraSceneIndex::GetGlobalLightPaths() 
     return allLightPaths;
 }
 
+void MayaHydraSceneIndex::DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+{
+    // Before the notice: observers may read the dirtied prims while they handle it.
+    _dirtyNoticeCount.fetch_add(1, std::memory_order_relaxed);
+    HdRetainedSceneIndex::DirtyPrims(entries);
+}
+
 void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
 {
     if (_isTearingDown || _adaptersWithDeferredDirty.empty()) {

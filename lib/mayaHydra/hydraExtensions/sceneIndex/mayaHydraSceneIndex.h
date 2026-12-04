@@ -44,6 +44,8 @@
 #include <flowViewport/selection/fvpPathMapperFwd.h>
 #include <flowViewport/selection/fvpSelectionTypes.h>
 
+#include <atomic>
+#include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -168,6 +170,14 @@ public:
     /// FlushPendingUpdates() before a viewport render and by the batch renderer before each
     /// frame: nothing else sends them for the node-dirty of a keyed or driven plug.
     void FlushDeferredAdapterDirties();
+
+    /// Counts the dirty notices sent by this scene index, see GetDirtyNoticeCount().
+    void DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries) override;
+
+    /// Number of dirty notices sent so far. An adapter that keeps values read from Maya compares
+    /// it with the count at the time of the read: a dirty notice tells observers to read again,
+    /// so anything kept from before the notice must be read from Maya again.
+    uint64_t GetDirtyNoticeCount() const { return _dirtyNoticeCount.load(std::memory_order_relaxed); }
 
     void                   SetParams(const MayaHydraParams& params);
     const MayaHydraParams& GetParams() const { return _params; }
@@ -470,6 +480,8 @@ private:
     std::vector<SdfPath>                                  _materialTagsChanged;
     // Camera, light and material adapters with deferred dirty locators, sent by FlushPendingUpdates().
     std::unordered_set<SdfPath, SdfPath::Hash>            _adaptersWithDeferredDirty;
+    // See GetDirtyNoticeCount().
+    std::atomic<uint64_t>                                 _dirtyNoticeCount { 0 };
 
     static SdfPath _fallbackMaterial;
 

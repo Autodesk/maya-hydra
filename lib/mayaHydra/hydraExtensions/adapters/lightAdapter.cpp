@@ -166,6 +166,7 @@ void _dirtyParamsPlug(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
+    adapter->InvalidateMayaLightParams();
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
     const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
     _dirtyLightForValueChange(adapter, topPlug);
@@ -184,6 +185,7 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
     TF_UNUSED(otherPlug);
 
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
+    adapter->InvalidateMayaLightParams();
     // A setAttr sends this message once the value is stored: send what _dirtyParamsPlug deferred.
     // When nothing is deferred, an attribute-changed message nested in this set already sent
     // it, before this value was stored (useDepthMapShadows turns useRayTraceShadows off, see
@@ -444,6 +446,24 @@ MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::GetMayaLightParams
 {
     MayaHydra::DgAccessLock dgLock;
 
+    // A renderer asks for the light parameters one at a time (about 20 reads per light for
+    // Flash), and each one needs this bundle: read Maya once per change, not once per parameter.
+    // The bundle is dropped when Maya reports a change on the shape (InvalidateMayaLightParams()
+    // from the shape callbacks) and when the scene index has sent a dirty notice since the read:
+    // a read made between a node-dirty message and the time Maya stores the value holds the old
+    // value, and the notice that follows is what tells observers to read again.
+    const MayaHydraSceneIndex* sceneIndex = GetMayaHydraSceneIndex();
+    const uint64_t             noticeCount = sceneIndex ? sceneIndex->GetDirtyNoticeCount() : 0;
+    if (!sceneIndex || !_mayaLightParamsValid || _mayaLightParamsNoticeCount != noticeCount) {
+        _mayaLightParams = _ReadMayaLightParams();
+        _mayaLightParamsNoticeCount = noticeCount;
+        _mayaLightParamsValid = (sceneIndex != nullptr);
+    }
+    return _mayaLightParams;
+}
+
+MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::_ReadMayaLightParams() const
+{
     MayaLightParams   params;
     MStatus           status;
     MFnDependencyNode lightDepNode(GetNode(), &status);
