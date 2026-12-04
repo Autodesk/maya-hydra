@@ -36,7 +36,7 @@ PXR_NAMESPACE_USING_DIRECTIVE
 using namespace MayaHydra;
 
 namespace {
-constexpr const char* kBoundsSuffix = "/__unloadedPayloadBounds";
+constexpr const char* kBoundsName = "__unloadedPayloadBounds";
 
 class TestWireframeColorInterface : public Fvp::WireframeColorInterface
 {
@@ -78,7 +78,7 @@ bool hasBox(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& primPath)
     return std::find(
                children.begin(),
                children.end(),
-               primPath.AppendChild(TfToken("__unloadedPayloadBounds")))
+               primPath.AppendChild(TfToken(kBoundsName)))
         != children.end();
 }
 } // namespace
@@ -147,7 +147,7 @@ TEST(UnloadedPayloadBounds, countBoundsPrims)
     const auto secondaryPassSceneIndex = GetSecondaryGraphicsPassSceneIndex();
     ASSERT_NE(secondaryPassSceneIndex, nullptr);
 
-    const std::string suffix = usdPath + kBoundsSuffix;
+    const std::string suffix = usdPath + "/" + kBoundsName;
     FindPrimPredicate isBoundsPrim
         = [suffix](const HdSceneIndexBasePtr& sceneIndex, const SdfPath& primPath) -> bool {
         const std::string pathString = primPath.GetString();
