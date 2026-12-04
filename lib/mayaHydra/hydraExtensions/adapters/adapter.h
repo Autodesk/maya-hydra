@@ -245,22 +245,24 @@ public:
 
     // ---- Deferred dirtying (HYDRA-2778) ----
     // Maya sends node-dirty for a plug set directly (setAttr, Attribute Editor slider) BEFORE it
-    // stores the new value. Observers may read a prim synchronously when it is dirtied (Flash
-    // re-reads cameras, lights and materials in _PrimsDirtied), so dirtying from that node-dirty
-    // would publish the old value. Inside a DeferDirtyScope, SendDirty keeps the locators until
+    // stores the new value, and for a driven plug before the value that drives it is stored
+    // (a set upstream plug; a time change is stored first). Observers may read a prim
+    // synchronously when it is dirtied (Flash re-reads cameras, lights and materials in
+    // _PrimsDirtied), which would publish the old value and make Maya evaluate its graph from
+    // inside the dirty propagation. Inside a DeferDirtyScope, SendDirty keeps the locators until
     // FlushDeferredDirty(): from the attribute-changed callback that follows a setAttr, or from
     // MayaHydraSceneIndex::FlushPendingUpdates() before the next viewport render (Attribute
     // Editor drag steps send no attribute-changed until the mouse is released).
 
-    /// While alive with \p defer true, SendDirty() on \p adapter defers instead of sending.
+    /// While alive, SendDirty() on \p adapter defers instead of sending.
     class DeferDirtyScope
     {
     public:
-        DeferDirtyScope(MayaHydraAdapter& adapter, bool defer)
+        explicit DeferDirtyScope(MayaHydraAdapter& adapter)
             : _adapter(adapter)
             , _previous(adapter._deferDirty)
         {
-            _adapter._deferDirty = _previous || defer;
+            _adapter._deferDirty = true;
         }
         ~DeferDirtyScope() { _adapter._deferDirty = _previous; }
         DeferDirtyScope(const DeferDirtyScope&) = delete;

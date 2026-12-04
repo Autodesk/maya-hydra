@@ -123,16 +123,16 @@ void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
 
 // Handles every attribute value change, driven or set directly. Dragging an Attribute Editor
 // slider sends node-dirty at every step but attribute-changed only when the mouse is released
-// (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. For a plug set
-// directly, Maya stores the new value after this message, so the dirty is deferred (see
-// MayaHydraAdapter::DeferDirtyScope); a driven plug is read through its connection and is
-// dirtied now.
+// (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. Maya sends
+// this message before it stores a new value, and a driven plug can be driven by a value that is
+// not stored yet either, so the dirty is always deferred (see
+// MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
 void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter, !topPlug.isDestination());
+    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
     if (MayaHydraAdapter::IsParamAttribute(
             topPlug,
             MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {

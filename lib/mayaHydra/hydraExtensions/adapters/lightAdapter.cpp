@@ -144,15 +144,15 @@ void _dirtyTransform(MObject& node, void* clientData)
 // Attribute Editor slider sends node-dirty at every step but attribute-changed only when the
 // mouse is released (HYDRA-2778), and a setAttr sends both, so value changes are only handled
 // here. Resetting an extension attribute to its default is a value change too: it lands here and
-// refreshes the primvars. For a plug set directly, Maya stores the new value after this message,
-// so the dirty is deferred (see MayaHydraAdapter::DeferDirtyScope); a driven plug is read through
-// its connection and is dirtied now.
+// refreshes the primvars. Maya sends this message before it stores a new value, and a driven
+// plug can be driven by a value that is not stored yet either, so the dirty is always deferred
+// (see MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
 void _dirtyParamsPlug(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter, !topPlug.isDestination());
+    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
     if (_IsLightParamAttribute(topPlug)) {
         if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
             adapter->MarkPrimvarDirtyForAttributeChange(topPlug);

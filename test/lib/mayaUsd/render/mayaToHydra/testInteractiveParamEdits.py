@@ -164,7 +164,8 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         cmds.refresh()
         return self.takeSnapshot(snapshotName)
 
-    def assertDragUpdatesViewport(self, plugName, minValue, maxValue, startValue, endValue):
+    def assertDragUpdatesViewport(self, plugName, minValue, maxValue, startValue, endValue,
+                                  referencePlug=None, beforeReferences=None):
         '''Drag plugName's slider from startValue to endValue. The viewport during the drag
         (mouse button still held) must already show the value the attribute holds then, not the
         value of the previous mouse move, and must still show it after the release.
@@ -173,8 +174,14 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         tolerance is 5% of the difference between that reference and an image rendered one
         drag step earlier: a correct viewport matches the reference exactly (difference
         0.000), and a viewport that lags behind the mouse is rejected.
-        Comparing the drag with the release alone would pass when both show a stale value.'''
+        Comparing the drag with the release alone would pass when both show a stale value.
+
+        referencePlug: the plug set to render the references when it isn't plugName, for a
+        drag of a plug that drives another one (the references must not go through the
+        driver). beforeReferences: called once before the references are rendered, for
+        example to disconnect the driver.'''
         name = plugName.split('.')[-1]
+        referencePlug = referencePlug or plugName
         step = (endValue - startValue) / float(self._dragSteps)
         before = self.takeSnapshot(name + 'Before')
         held = {}
@@ -194,8 +201,11 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
 
         # Reference images, rendered through setAttr. The attribute is set one step back first so
         # that the reference is a real change.
-        oneStepBehind = self.renderAt(plugName, held['value'] - step, name + 'OneStepBehind')
-        reference = self.renderAt(plugName, held['value'], name + 'Reference')
+        if beforeReferences:
+            beforeReferences()
+        oneStepBehind = self.renderAt(
+            referencePlug, held['value'] - step, name + 'OneStepBehind')
+        reference = self.renderAt(referencePlug, held['value'], name + 'Reference')
 
         # Sanity: the change is visible, so the comparisons below mean something.
         effect = _meanAbsDifference(before, reference)
@@ -258,6 +268,107 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, displayLights='default')
         cameraShape = cmds.listRelatives('persp', shapes=True)[0]
         self.assertDragUpdatesViewport(cameraShape + '.exposure', -5.0, 5.0, 0.0, 1.5)
+
+    # What: dragging a plug that DRIVES a camera parameter should update the viewport during the
+    #       drag. Maya sends node-dirty to the driven plug before it stores the driver's new
+    #       value, so a renderer that re-reads the camera as soon as it is dirtied (Flash) shows
+    #       the previous step unless the dirty is deferred.
+    # How: connect a multiplyDivide output (input2X = 1) to the persp camera's exposure, drag the
+    #      slider of the multiplyDivide's input1X from 0 to 1.5, on the test renderer. The
+    #      references are rendered by setting the exposure directly, with the connection removed.
+    # Expect: the image during the drag and after the release shows the held value.
+    def test_cameraExposureDrivenByNodeDrag(self):
+        if not mtohUtils.cameraExposureSupported():
+            self.skipTest(mtohUtils.CAMERA_EXPOSURE_SKIP_REASON)
+        self.setupSpotLightScene(useTestRenderer=True)
+        cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, displayLights='default')
+        exposure = cmds.listRelatives('persp', shapes=True)[0] + '.exposure'
+        driver = cmds.createNode('multiplyDivide')
+        cmds.setAttr(driver + '.operation', 1)
+        cmds.setAttr(driver + '.input1X', 0.0)
+        cmds.setAttr(driver + '.input2X', 1.0)
+        cmds.connectAttr(driver + '.outputX', exposure, force=True)
+        cmds.refresh()
+        self.assertDragUpdatesViewport(
+            driver + '.input1X', -5.0, 5.0, 0.0, 1.5, referencePlug=exposure,
+            beforeReferences=lambda: cmds.disconnectAttr(driver + '.outputX', exposure))
+
+    # The spot light scene with a lambert on the ground and the cube, on the test renderer with
+    # the default light. Returns the lambert.
+    def setupMaterialScene(self):
+        self.setupSpotLightScene(useTestRenderer=True)
+        cmds.modelEditor(mayaUtils.activeModelPanel(), edit=True, displayLights='default')
+        material = cmds.shadingNode('lambert', asShader=True, name='dragLambert')
+        cmds.setAttr(material + '.color', 0.9, 0.6, 0.3, type='double3')
+        cmds.select('ground', 'box')
+        cmds.hyperShade(assign=material)
+        cmds.select(clear=True)
+        cmds.refresh()
+        return material
+
+    # What: dragging a material parameter slider should update the viewport during the drag.
+    #       Flash re-reads a material as soon as it is dirtied, so this also checks that the
+    #       dirty isn't sent before Maya has stored the dragged value.
+    # How: as test_spotIntensityDrag, for a lambert's diffuse 0.2 -> 0.8, on the test renderer.
+    # Expect: the image during the drag and after the release shows the held value.
+    def test_materialDiffuseDrag(self):
+        material = self.setupMaterialScene()
+        cmds.setAttr(material + '.diffuse', 0.2)
+        cmds.refresh()
+        self.assertDragUpdatesViewport(material + '.diffuse', 0.0, 1.0, 0.2, 0.8)
+
+    # What: dragging a plug that DRIVES a material parameter should update the viewport during
+    #       the drag (same Maya message order as test_cameraExposureDrivenByNodeDrag).
+    # How: connect a multiplyDivide output (input2X = 1) to the lambert's diffuse, drag the
+    #      slider of the multiplyDivide's input1X from 0.2 to 0.8, on the test renderer. The
+    #      references are rendered by setting diffuse directly, with the connection removed.
+    # Expect: the image during the drag and after the release shows the held value.
+    def test_materialDiffuseDrivenByNodeDrag(self):
+        material = self.setupMaterialScene()
+        diffuse = material + '.diffuse'
+        driver = cmds.createNode('multiplyDivide')
+        cmds.setAttr(driver + '.operation', 1)
+        cmds.setAttr(driver + '.input1X', 0.2)
+        cmds.setAttr(driver + '.input2X', 1.0)
+        cmds.connectAttr(driver + '.outputX', diffuse, force=True)
+        cmds.refresh()
+        self.assertDragUpdatesViewport(
+            driver + '.input1X', 0.0, 1.0, 0.2, 0.8, referencePlug=diffuse,
+            beforeReferences=lambda: cmds.disconnectAttr(driver + '.outputX', diffuse))
+
+    # What: one setAttr (no drag) on a node that DRIVES a material parameter should update the
+    #       viewport. The shader gets node-dirty only, before the driver's value is stored, so a
+    #       renderer that re-reads the material as soon as it is dirtied (Flash) kept the old
+    #       value until something else dirtied the material.
+    # How: connect a multiplyDivide output to the lambert's diffuse, set its input1X from 0.2 to
+    #      0.8, refresh, snapshot; reference: diffuse set to 0.8 directly, with the connection
+    #      removed.
+    # Expect: the image matches the reference.
+    def test_materialDiffuseDrivenBySetAttr(self):
+        material = self.setupMaterialScene()
+        diffuse = material + '.diffuse'
+        driver = cmds.createNode('multiplyDivide')
+        cmds.setAttr(driver + '.input1X', 0.2)
+        cmds.setAttr(driver + '.input2X', 1.0)
+        cmds.connectAttr(driver + '.outputX', diffuse, force=True)
+        cmds.refresh()
+        before = self.takeSnapshot('drivenSetAttrBefore')
+        cmds.setAttr(driver + '.input1X', 0.8)
+        cmds.refresh()
+        after = self.takeSnapshot('drivenSetAttrAfter')
+        cmds.disconnectAttr(driver + '.outputX', diffuse)
+        reference = self.renderAt(diffuse, 0.8, 'drivenSetAttrReference')
+        effect = _meanAbsDifference(before, reference)
+        self.assertGreater(
+            effect, 0.5, 'Changing diffuse has no visible effect (mean difference %.3f)' % effect)
+        residual = _meanAbsDifference(after, reference)
+        sys.__stdout__.write('driven diffuse setAttr: effect %.3f, after vs reference %.3f\n' % (
+            effect, residual))
+        sys.__stdout__.flush()
+        self.assertLess(
+            residual, 0.05 * effect,
+            'Viewport not updated after setting the plug that drives diffuse: it differs from '
+            'the reference by %.3f (the old value differs by %.3f)' % (residual, effect))
 
     # What: changing the spot light Penumbra Angle should update the viewport. It was never
     #       re-read: penumbraAngle was missing from the light adapter's parameter list.

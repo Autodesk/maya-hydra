@@ -160,9 +160,14 @@ public:
     // Call this method to ensure the Hydra scene is fully up-to-date with the Maya scene.
     void FlushPendingUpdates();
 
-    /// Records that the camera or light adapter \p id holds deferred dirty locators (see
-    /// MayaHydraAdapter::DeferDirtyScope); FlushPendingUpdates() sends them.
+    /// Records that the camera, light or material adapter \p id holds deferred dirty locators (see
+    /// MayaHydraAdapter::DeferDirtyScope); FlushDeferredAdapterDirties() sends them.
     void AddAdapterWithDeferredDirty(const SdfPath& id);
+
+    /// Sends the dirty locators that camera, light and material adapters deferred. Called by
+    /// FlushPendingUpdates() before a viewport render and by the batch renderer before each
+    /// frame: nothing else sends them for the node-dirty of a keyed or driven plug.
+    void FlushDeferredAdapterDirties();
 
     void                   SetParams(const MayaHydraParams& params);
     const MayaHydraParams& GetParams() const { return _params; }
@@ -463,8 +468,8 @@ private:
     std::vector<std::pair<MObject, CameraAdapterCreator>> _camerasToAdd;
     std::vector<MObject>                                  _customNodesToAdd;
     std::vector<SdfPath>                                  _materialTagsChanged;
-    // Camera and light adapters with deferred dirty locators, sent by FlushPendingUpdates().
-    std::vector<SdfPath>                                  _adaptersWithDeferredDirty;
+    // Camera, light and material adapters with deferred dirty locators, sent by FlushPendingUpdates().
+    std::unordered_set<SdfPath, SdfPath::Hash>            _adaptersWithDeferredDirty;
 
     static SdfPath _fallbackMaterial;
 

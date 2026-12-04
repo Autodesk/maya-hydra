@@ -1277,6 +1277,28 @@ MayaHydraSceneIndex::LightDagPathMap MayaHydraSceneIndex::GetGlobalLightPaths() 
     return allLightPaths;
 }
 
+void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
+{
+    if (_isTearingDown || _adaptersWithDeferredDirty.empty()) {
+        return;
+    }
+    // Value changes deferred from node-dirty (Attribute Editor drag steps, driven plugs, time
+    // changes): the values are in Maya by now, so the dirties can go out before Hydra syncs.
+    std::unordered_set<SdfPath, SdfPath::Hash> ids;
+    ids.swap(_adaptersWithDeferredDirty);
+    for (const auto& id : ids) {
+        _GetValue<MayaHydraAdapter, bool>(
+            id,
+            [](MayaHydraAdapter* a) {
+                a->FlushDeferredDirty();
+                return true;
+            },
+            _cameraAdapters,
+            _lightAdapters,
+            _materialAdapters);
+    }
+}
+
 void MayaHydraSceneIndex::FlushPendingUpdates()
 {
     if (_isTearingDown) {
@@ -1285,22 +1307,7 @@ void MayaHydraSceneIndex::FlushPendingUpdates()
 
     _renderCollectionChanged = false;
 
-    // Value changes deferred from node-dirty (Attribute Editor drag steps): the values are in
-    // Maya by now, so the dirties can go out before Hydra syncs for this frame.
-    if (!_adaptersWithDeferredDirty.empty()) {
-        std::vector<SdfPath> ids;
-        ids.swap(_adaptersWithDeferredDirty);
-        for (const auto& id : ids) {
-            _GetValue<MayaHydraAdapter, bool>(
-                id,
-                [](MayaHydraAdapter* a) {
-                    a->FlushDeferredDirty();
-                    return true;
-                },
-                _cameraAdapters,
-                _lightAdapters);
-        }
-    }
+    FlushDeferredAdapterDirties();
 
     if (!_materialTagsChanged.empty()) {
         if (IsHdSt()) {
@@ -1682,11 +1689,9 @@ void MayaHydraSceneIndex::AddAdapterWithDeferredDirty(const SdfPath& id)
     if (_isTearingDown) {
         return;
     }
-    // A handful of adapters at most (the ones being edited), so a linear search is fine.
-    if (std::find(_adaptersWithDeferredDirty.begin(), _adaptersWithDeferredDirty.end(), id)
-        == _adaptersWithDeferredDirty.end()) {
-        _adaptersWithDeferredDirty.push_back(id);
-    }
+    // A set: many animated cameras, lights and materials can be dirtied each frame, and a script can set
+    // values many times between two renders, so a lookup must not depend on their number.
+    _adaptersWithDeferredDirty.insert(id);
 }
 
 void MayaHydraSceneIndex::RecreateAdapterOnIdle(const SdfPath& id, const MObject& obj)
