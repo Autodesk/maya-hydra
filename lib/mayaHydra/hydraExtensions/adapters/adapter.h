@@ -279,8 +279,14 @@ public:
     void SendDirty(Fvp::DirtyNotifier& notifier);
 
     /// Sends the locators kept by SendDirty() inside a DeferDirtyScope, if any.
+    /// Returns false when nothing was kept. An attribute-changed callback then has to dirty for
+    /// its plug itself: when Maya sets a second attribute from inside a set (a spot light's
+    /// useDepthMapShadows turns useRayTraceShadows off), the inner attribute-changed message
+    /// comes first and sends what both node-dirty messages kept, before the outer value is
+    /// stored. The outer message must dirty again, or a reader that reads a prim as soon as it
+    /// is dirtied keeps the value from before the outer set.
     MAYAHYDRALIB_API
-    void FlushDeferredDirty();
+    bool FlushDeferredDirty();
 
 protected:
     /// Skip Hydra dirty notifications during file read, scene-index teardown, or when the

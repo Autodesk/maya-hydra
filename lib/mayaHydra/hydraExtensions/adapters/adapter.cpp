@@ -329,10 +329,10 @@ void MayaHydraAdapter::SendDirty(Fvp::DirtyNotifier& notifier)
     _deferredExtAttrMapUpdate = _deferredExtAttrMapUpdate || _extAttrMapNeedUpdate;
 }
 
-void MayaHydraAdapter::FlushDeferredDirty()
+bool MayaHydraAdapter::FlushDeferredDirty()
 {
     if (_deferredDirtyLocators.IsEmpty()) {
-        return;
+        return false;
     }
     if (_deferredExtAttrMapUpdate) {
         _extAttrMapNeedUpdate = true;
@@ -341,9 +341,10 @@ void MayaHydraAdapter::FlushDeferredDirty()
     HdDataSourceLocatorSet locators;
     std::swap(locators, _deferredDirtyLocators);
     if (ShouldSkipHydraUpdates(_mayaHydraSceneIndex)) {
-        return;
+        return true;
     }
     MayaHydra::DirtyNotifier(this).dirtyLocators(locators);
+    return true;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

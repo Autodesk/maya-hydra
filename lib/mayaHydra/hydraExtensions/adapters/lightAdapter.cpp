@@ -130,6 +130,21 @@ void _dirtyBuiltInLightParams(MayaHydraLightAdapter* adapter)
     adapter->SendDirty(notifier);
 }
 
+// Dirties what a value change of \p topPlug affects: the light params, or the primvars for an
+// extension or dynamic attribute.
+void _dirtyLightForValueChange(MayaHydraLightAdapter* adapter, const MPlug& topPlug)
+{
+    if (_IsLightParamAttribute(topPlug)) {
+        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
+            adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
+        } else {
+            _dirtyBuiltInLightParams(adapter);
+        }
+        return;
+    }
+    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+}
+
 void _dirtyTransform(MObject& node, void* clientData)
 {
     TF_UNUSED(node);
@@ -153,15 +168,7 @@ void _dirtyParamsPlug(MObject& node, MPlug& plug, void* clientData)
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
     const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
-    if (_IsLightParamAttribute(topPlug)) {
-        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
-            adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
-        } else {
-            _dirtyBuiltInLightParams(adapter);
-        }
-        return;
-    }
-    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+    _dirtyLightForValueChange(adapter, topPlug);
 }
 
 const MString defaultLightSet("defaultLightSet");
@@ -178,8 +185,11 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
 
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
     // A setAttr sends this message once the value is stored: send what _dirtyParamsPlug deferred.
-    if (msg & MNodeMessage::kAttributeSet) {
-        adapter->FlushDeferredDirty();
+    // When nothing is deferred, an attribute-changed message nested in this set already sent
+    // it, before this value was stored (useDepthMapShadows turns useRayTraceShadows off, see
+    // MayaHydraAdapter::FlushDeferredDirty): dirty for this plug now.
+    if ((msg & MNodeMessage::kAttributeSet) && !adapter->FlushDeferredDirty()) {
+        _dirtyLightForValueChange(adapter, MayaHydra::GetTopPlug(plug));
     }
     if (plug == MayaAttrs::dagNode::visibility) {
         if (adapter->UpdateVisibility()) {

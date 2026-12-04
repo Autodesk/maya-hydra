@@ -97,6 +97,16 @@ class TestLightPrimvars(mtohUtils.MayaHydraBaseTestCase):
         with PluginLoaded('mayaHydraCppTests'):
             cmds.mayaHydraCppTest(f="LightPrimvars.ShadowMapParamsRoundTrip")
 
+    # What: a setAttr that makes Maya set a second attribute from inside the set (depth map
+    #       shadows turn ray trace shadows off) must dirty the light once its own value is stored.
+    # How: build the spot light scene, then run the C++ test that reads shadowEnable from a scene
+    #      index observer while useDepthMapShadows is set on a light with ray trace shadows.
+    # Expect: the last read during the notifications says shadows are enabled.
+    def test_nestedSetAttrDirtiesAfterOuterValueIsStored(self):
+        self.setupSpotLightScene()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="LightPrimvars.NestedSetAttrDirtiesAfterOuterValueIsStored")
+
     # What: the light param attribute list stays in sync with the adapter's attribute usage.
     # How: run the C++ test that compares the expected list against the adapter's set.
     # Expect: every attribute read by the light adapter is present in the param list.

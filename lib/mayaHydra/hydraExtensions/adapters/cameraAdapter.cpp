@@ -121,6 +121,19 @@ void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
     adapter->SendDirty(notifier);
 }
 
+// Dirties what a value change of \p topPlug affects: the camera params, or the primvars for an
+// extension or dynamic attribute.
+void _dirtyCameraForValueChange(MayaHydraCameraAdapter* adapter, const MPlug& topPlug)
+{
+    if (MayaHydraAdapter::IsParamAttribute(
+            topPlug,
+            MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
+        _dirtyCameraParams(adapter);
+    } else {
+        adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+    }
+}
+
 // Handles every attribute value change, driven or set directly. Dragging an Attribute Editor
 // slider sends node-dirty at every step but attribute-changed only when the mouse is released
 // (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. Maya sends
@@ -133,16 +146,12 @@ void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
     const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
-    if (MayaHydraAdapter::IsParamAttribute(
-            topPlug,
-            MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
-        _dirtyCameraParams(adapter);
-    } else {
-        adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
-    }
+    _dirtyCameraForValueChange(adapter, topPlug);
 }
 
 // A setAttr sends this message once the value is stored: send what _cameraPlugDirty deferred.
+// When nothing is deferred, an attribute-changed message nested in this set already sent it,
+// before this value was stored (see MayaHydraAdapter::FlushDeferredDirty): dirty for this plug now.
 // Otherwise only handles the DG structure changes node-dirty doesn't report: an attribute added,
 // removed or renamed (e.g. undo/redo of addAttr on an extension attribute such as aiUScale).
 void _cameraAttributeChanged(
@@ -153,8 +162,8 @@ void _cameraAttributeChanged(
 {
     TF_UNUSED(otherPlug);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if (msg & MNodeMessage::kAttributeSet) {
-        adapter->FlushDeferredDirty();
+    if ((msg & MNodeMessage::kAttributeSet) && !adapter->FlushDeferredDirty()) {
+        _dirtyCameraForValueChange(adapter, MayaHydra::GetTopPlug(plug));
     }
     if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
