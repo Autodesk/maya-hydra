@@ -31,21 +31,6 @@
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
-class MayaDataProducerSceneIndexData::UfeSceneChangesHandler : public Ufe::Observer
-{
-public:
-    UfeSceneChangesHandler(MayaDataProducerSceneIndexData& dataProducer)
-        : _dataProducer(dataProducer)
-    {
-    }
-
-    void operator()(const Ufe::Notification& notification) override;
-    void handleSceneChanged(const Ufe::SceneChanged& sceneChanged);
-
-private:
-    MayaDataProducerSceneIndexData& _dataProducer;
-};
-
 MayaDataProducerSceneIndexData::MayaDataProducerSceneIndexData(const FVP_NS_DEF::DataProducerSceneIndexDataBase::CreationParameters& params) 
     : FVP_NS_DEF::DataProducerSceneIndexDataBase(params)
 {
@@ -66,10 +51,7 @@ MayaDataProducerSceneIndexData::MayaDataProducerSceneIndexData(FVP_NS_DEF::DataP
 
 MayaDataProducerSceneIndexData::~MayaDataProducerSceneIndexData()
 {
-    if (_ufeSceneChangesHandler) {
-        Ufe::Scene::instance().removeObserver(_ufeSceneChangesHandler);
-        _ufeSceneChangesHandler.reset();
-    }
+    _pathTracker.reset();
     if (0 != _dccNodeHashCode){
         //Remove the node from the registry
         FVP_NS::DataProducersNodeHashCodeToSdfPathRegistry::Instance().Remove(_dccNodeHashCode);
@@ -100,25 +82,30 @@ void MayaDataProducerSceneIndexData::SetupDCCNode()
     }
 }
 
-void MayaDataProducerSceneIndexData::SetupUfeObservation(const MDagPath& dagPath) 
-{ 
-     _path = Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
-
-    _ufeSceneChangesHandler = std::make_shared<UfeSceneChangesHandler>(*this);
-    Ufe::Scene::instance().addObserver(_ufeSceneChangesHandler);
+void MayaDataProducerSceneIndexData::SetupUfeObservation(const MDagPath& dagPath)
+{
+    // Track the shape node.  No path while Maya reads a file: the transform
+    // and visibility are read once the file operation is over.
+    const auto setPath = [this](const Ufe::Path& path) {
+        if (path.empty()) {
+            _path.reset();
+        } else {
+            _path = path;
+        }
+    };
+    _pathTracker = std::make_unique<MAYAHYDRA_NS::MayaNodePathTracker>(dagPath.node(), setPath);
+    setPath(_pathTracker->GetPath());
 
     // Note : while we currently use a query-based approach to update the transform and visibility,
     // we could also move to a UFE notifications-based approach if necessary. In this case, we would
     // setup the subject-observer relationships here.
     // For visibility changes, the observer would observe the Ufe::Object3d subject, receive
     // Ufe::VisibilityChanged notifications and call UpdateVisibility() if the received notification
-    // is relevant (i.e. if the data producer's path starts with the notification's path, the
-    // same way as in MayaDataProducerSceneIndexData::UfeSceneChangesHandler::operator()).
+    // is relevant (i.e. if the data producer's path starts with the notification's path).
     // For transform changes, the observer would observe a Ufe::Transform3dPathSubject created off
     // the UFE path of the node (_path), receive Ufe::Transform3dChanged notifications and call
     // UpdateTransform() if the received notification is relevant (i.e. if the data producer's path
-    // starts with the notification's path, the same way as in
-    // MayaDataProducerSceneIndexData::UfeSceneChangesHandler::operator()).
+    // starts with the notification's path).
 }
 
 bool MayaDataProducerSceneIndexData::UpdateVisibility()
@@ -168,51 +155,4 @@ bool MayaDataProducerSceneIndexData::UpdateTransform()
         return true;
     }
     return false;
-}
-
-void MayaDataProducerSceneIndexData::UfeSceneChangesHandler::operator()(const Ufe::Notification& notification)
-{
-    // We're processing UFE notifications, which implies that a path must be in use.
-    TF_AXIOM(_dataProducer._path.has_value());
-
-    const Ufe::SceneChanged& sceneChangedNotif = notification.staticCast<Ufe::SceneChanged>();
-    if (_dataProducer._path.value().startsWith(sceneChangedNotif.changedPath())) {
-        handleSceneChanged(sceneChangedNotif);
-    }
-}
-
-void MayaDataProducerSceneIndexData::UfeSceneChangesHandler::handleSceneChanged(const Ufe::SceneChanged& sceneChanged)
-{
-    auto handleSingleOperation = [&](const Ufe::SceneCompositeNotification::Op& sceneOperation) -> void {
-        // We're processing UFE notifications, which implies that a path must be in use.
-        TF_AXIOM(_dataProducer._path.has_value());
-        // Having a UFE path means we have an associated DCC node,
-        // so we should also have a UsdImagingRootOverridesSceneIndex
-        TF_AXIOM(_dataProducer._rootOverridesSceneIndex);
-
-        if (!_dataProducer._path.value().startsWith(sceneOperation.path)) {
-            // This notification does not relate to our parent hierarchy, so we have nothing to do.
-            return;
-        }
-
-        if (sceneOperation.opType == Ufe::SceneChanged::ObjectPathChange) {
-            switch (sceneOperation.subOpType) {
-            case Ufe::ObjectPathChange::ObjectRename:
-                _dataProducer._path = _dataProducer._path.value().replaceComponent(
-                    sceneOperation.item->path().size() - 1, sceneOperation.item->path().back());
-                break;
-            case Ufe::ObjectPathChange::ObjectReparent:
-                _dataProducer._path = _dataProducer._path.value().reparent(sceneOperation.path, sceneOperation.item->path());
-                break;
-            }
-        }
-    };
-    if (sceneChanged.opType() == Ufe::SceneChanged::SceneCompositeNotification) {
-        const auto& compositeNotification = sceneChanged.staticCast<Ufe::SceneCompositeNotification>();
-        for (const auto& operation : compositeNotification) {
-            handleSingleOperation(operation);
-        }
-    } else {
-        handleSingleOperation(sceneChanged);
-    }
 }
