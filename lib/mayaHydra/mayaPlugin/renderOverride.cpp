@@ -2047,19 +2047,26 @@ MStatus MtohRenderOverride::Render(
     // delegate. All delegates, Storm included, rely on the lights management scene index
     // turning off shadow casting on the light prims themselves.
     // MLightParameterInformation::getParameter(kGlobalShadowOn) only actually
-    // returns data when the shadows are enabled. If there is no light or shadows
-    // are off, the call will not be successful. Therefore, assume shadows are off
-    // by default, and only enable them if they are. Note : despite being a Maya
-    // API, MLightParameterInformation does indeed work for USD lights.
-    bool  enableShadows = false;
-    auto* lightParam = drawContext.getLightParameterInformation(
-        0, MHWRender::MDrawContext::kFilteredIgnoreLightLimit);
-    if (lightParam != nullptr) {
+    // returns data for a light that casts shadows, so every light is asked until
+    // one answers. If there is no light or shadows are off, no call succeeds.
+    // Therefore, assume shadows are off by default, and only enable them if they
+    // are. Note : despite being a Maya API, MLightParameterInformation does
+    // indeed work for USD lights.
+    bool           enableShadows = false;
+    const unsigned lightCount
+        = drawContext.numberOfActiveLights(MHWRender::MDrawContext::kFilteredIgnoreLightLimit);
+    for (unsigned lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+        auto* lightParam = drawContext.getLightParameterInformation(
+            lightIndex, MHWRender::MDrawContext::kFilteredIgnoreLightLimit);
+        if (lightParam == nullptr) {
+            continue;
+        }
         MIntArray intVals;
         if (lightParam->getParameter(
                 MHWRender::MLightParameterInformation::kGlobalShadowOn, intVals)
             && intVals.length() > 0) {
             enableShadows = intVals[0] != 0;
+            break;
         }
     }
     if (_lightsManagementSceneIndex) {

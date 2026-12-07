@@ -29,6 +29,7 @@
 #include <pxr/imaging/hdx/simpleLightTask.h>
 #include <pxr/usd/usdLux/tokens.h>
 
+#include <maya/M3dView.h>
 #include <maya/MColor.h>
 #include <maya/MFnAttribute.h>
 #include <maya/MFnAreaLight.h>
@@ -89,8 +90,8 @@ static const char* const kLightParamAttributeNames[] = {
     "intensity", "color", "shadowColor", "decayRate", "emitDiffuse", "emitSpecular",
     "dmapResolution", "dmapBias", "dmapFilterSize", "useDmapAutoFocus", "dmapWidthFocus",
     "dmapFarClipPlane", "dmapNearClipPlane", "coneAngle", "dropoff", "lightAngle",
-    "aiExposure", "aiDiffuse", "aiSpecular", "aiNormalize", "aiEnableTemperature",
-    "aiColorTemperature", "format", "aiCastVolumetricShadows", "aiVolumeSamples", "aiCastShadows",
+    "aiExposure", "aiDiffuse", "aiSpecular", "aiNormalize", "aiUseColorTemperature",
+    "aiColorTemperature", "aiRadius", "format", "aiCastVolumetricShadows", "aiVolumeSamples", "aiCastShadows",
     // Read by GetShadowsEnabled for shadowEnable, so toggling either must re-pull params.
     "useDepthMapShadows", "useRayTraceShadows",
 };
@@ -489,7 +490,7 @@ MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::GetMayaLightParams
         }
 
         // Get enableColorTemperature
-        MPlug enableColorTempPlug = lightDepNode.findPlug("aiEnableTemperature", true);
+        MPlug enableColorTempPlug = lightDepNode.findPlug("aiUseColorTemperature", true);
         if (!enableColorTempPlug.isNull()) {
             params.enableColorTemperature = enableColorTempPlug.asBool();
         }
@@ -498,6 +499,12 @@ MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::GetMayaLightParams
         MPlug colorTempPlug = lightDepNode.findPlug("aiColorTemperature", true);
         if (!colorTempPlug.isNull()) {
             params.colorTemperature = colorTempPlug.asFloat();
+        }
+
+        // Get radius
+        MPlug radiusPlug = lightDepNode.findPlug("aiRadius", true);
+        if (!radiusPlug.isNull()) {
+            params.radius = radiusPlug.asFloat();
         }
     }
 
@@ -721,7 +728,9 @@ VtValue MayaHydraLightAdapter::GetLightMaterialNetwork() const
         lightNode.parameters[HdLightTokens->intensity] = VtValue(pointLightIntensity);
 
         // PxrSphereLight is a sphere-shaped light that needs a radius
-        constexpr float radius = 0.01f; // Default radius for point lights
+        constexpr float defaultPointLightRadius = 0.01f;
+        const float     radius
+            = mayaParams.radius > 0.0f ? mayaParams.radius : defaultPointLightRadius;
         lightNode.parameters[HdLightTokens->radius] = VtValue(radius);
 
     } else if (lightType == "spotLight") {
@@ -1008,6 +1017,10 @@ void MayaHydraLightAdapter::AddExtraDirtyForPrimvarAttributeChange(Fvp::DirtyNot
     if (MayaHydraAdapter::IsParamAttribute(
             plug, MayaHydraAdapter::GetParamAttributeSet(kLightParamAttributeNames))) {
         notifier.dirtyLightParams().dirtyVisibility().dirtyCollections();
+        // Maya does not redraw the viewport for extension attributes (e.g. MtoA's
+        // aiUseColorTemperature checkbox), so the light change would not show until
+        // something else triggers a refresh.
+        M3dView::scheduleRefreshAllViews();
     }
 }
 

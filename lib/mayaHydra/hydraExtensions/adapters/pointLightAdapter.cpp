@@ -65,15 +65,15 @@ public:
                 paramName.GetText(),
                 GetDagPath().partialPathName().asChar());
 
+        // Arnold's aiRadius turns the point light into a sphere light. Without it (or at 0),
+        // keep a small default radius and treat the light as a true point.
         if ((paramName == HdLightTokens->radius) || (paramName == UsdLuxTokens->inputsRadius)) {
-            // For point lights, use a default radius if the render delegate asks for it
-            constexpr float radius = 0.01f; // Default radius for point lights
-            return VtValue(radius);
+            constexpr float defaultRadius = 0.01f;
+            const float     radius = GetMayaLightParams().radius;
+            return VtValue(radius > 0.0f ? radius : defaultRadius);
         } else if (paramName == UsdLuxTokens->treatAsPoint) {
-            // For point lights, we can treat as point if radius is very small
-            constexpr bool treatAsPoint = true; // Point lights are typically treated as points
-            return VtValue(treatAsPoint);
-        } 
+            return VtValue(GetMayaLightParams().radius <= 0.0f);
+        }
 
         return MayaHydraLightAdapter::GetLightParamValue(paramName);
     }
