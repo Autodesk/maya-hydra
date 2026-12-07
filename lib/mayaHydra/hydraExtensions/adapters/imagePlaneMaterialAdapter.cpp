@@ -169,6 +169,17 @@ VtValue MayaHydraImagePlaneMaterialAdapter::GetMaterialResource()
     std::string imagePath;
     {
         MayaHydra::DgAccessLock dgLock;
+
+        // Read frameExtension once in the normal context before the timed read
+        // below. When "Use Image Sequence" is turned on, Maya connects time1 to
+        // frameExtension through a timeToUnitConversion node. In Maya, as of
+        // 2026/12/07, that node only stores its conversion factor in the
+        // normal-context datablock on its first normal-context read. If the timed
+        // read below comes first (as it does with renderers that pull the material
+        // as soon as it is dirtied), the factor stays at the default 1.0 for good,
+        // and frameExtension becomes the time in ticks (250 at frame 1, 24 fps).
+        (void)MPlug(GetNode(), MayaAttrs::imagePlane::frameExtension).asInt();
+
         // frameExtension is driven by the time node. This runs from the timeChanged
         // event, before the evaluation manager has evaluated the graph, so a plain
         // read returns the previous frame's value. Resolve in an explicit time
