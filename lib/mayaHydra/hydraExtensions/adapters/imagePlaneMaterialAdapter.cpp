@@ -177,7 +177,8 @@ VtValue MayaHydraImagePlaneMaterialAdapter::GetMaterialResource()
         // normal-context datablock on its first normal-context read. If the timed
         // read below comes first (as it does with renderers that pull the material
         // as soon as it is dirtied), the factor stays at the default 1.0 for good,
-        // and frameExtension becomes the time in ticks (250 at frame 1, 24 fps).
+        // and frameExtension becomes the time in ticks (250 at frame 1, 24 fps),
+        // instead of the time in frames.
         (void)MPlug(GetNode(), MayaAttrs::imagePlane::frameExtension).asInt();
 
         // frameExtension is driven by the time node. This runs from the timeChanged
