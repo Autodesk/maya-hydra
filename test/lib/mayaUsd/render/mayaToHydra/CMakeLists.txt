@@ -24,6 +24,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testSceneStat.py|disabledOn:HdFlash:HYDRA-2670 # HYDRA-2670 : Scene statistics report 1 primitive instead of 3
     testImageDiffing.py
     testMtohCommand.py
+    testMotionBlurPerViewport.py
     testBasicRender.py
     testDagChanges.py
     testMeshes.py|disabledOn:HdFlash:HYDRA-2665 # HYDRA-2665 : Inconsistent number of prims reported

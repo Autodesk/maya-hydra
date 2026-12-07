@@ -453,10 +453,11 @@ per registration (`MPxRenderItemOverride::ShutterSamples`), not per shape:
 | `kCachedShutterSamples` | From cached playback only | `MAYAHYDRA_MOTION_SAMPLING_MODE=velocity` |
 | `kEvaluatedShutterSamples` | Cached, and otherwise evaluated at the shutter times | Default (evaluate mode) |
 
-The shutter itself belongs to Maya, not to the plugin. For now, Maya takes it
-from MayaHydra's render settings, `defaultRenderGlobals.mtohMotionSampleStart`
-and `mtohMotionSampleEnd`, for carried shapes only. It is expected to become a
-Maya renderer setting, with a per-viewport override.
+The registrant sets the shutter: the render override calls
+`MRenderItemOverrideRegistry::setShutter()` from `MRenderOverride::setup()`,
+before Maya builds the frame's samples. The shutter window is defined by
+the global shutter (`defaultRenderGlobals.mtohMotionSampleStart/End`),
+when motion blur is on.
 
 Evaluated samples are exact on every frame, but cost two extra evaluations of
 the deformation per frame while a shutter is set.

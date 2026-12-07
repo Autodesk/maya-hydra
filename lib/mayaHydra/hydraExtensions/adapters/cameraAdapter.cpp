@@ -103,7 +103,7 @@ float _ComputeLinearExposureScale(const MDagPath& cameraShape)
 // The callbacks match the top-level plug, so the compound parents (cameraAperture, filmOffset,
 // shake) must be listed for changes to their children to be detected.
 const char* const kCameraParamAttributeNames[] = {
-    "nearClipPlane", "farClipPlane", "shutterAngle", "focusDistance", "focalLength",
+    "nearClipPlane", "farClipPlane", "focusDistance", "focalLength",
     "fStop", "cameraAperture", "horizontalFilmAperture", "verticalFilmAperture",
     "lensSqueezeRatio", "shakeEnabled", "filmOffset", "horizontalFilmOffset",
     "verticalFilmOffset", "shake", "horizontalShake", "verticalShake", "filmFit",
@@ -353,21 +353,12 @@ VtValue MayaHydraCameraAdapter::GetCameraParamValue(const TfToken& paramName)
         return VtValue(GfRange1f(float(cameraNear), float(cameraFar)));
     }
     if (paramName == HdCameraTokens->shutterOpen || paramName == HdCameraTokens->shutterClose) {
-        // No motion samples, instantaneous shutter
-        if (!GetMayaHydraSceneIndex()->GetParams().motionSamplesEnabled())
-            return VtValue(double(0));
-        // The shutter angle shortens the motion sample offsets toward the
-        // current frame, so the shutter keeps their placement around it:
-        // [-1, 1] at 180 degrees is [-0.5, 0.5], and [0, 1] is [0, 0.5].
-        const auto shutterAngle = camera.shutterAngle(&status);
-        if (hadError(status))
-            return {};
-        auto constexpr maxRadians = M_PI * 2.0;
-        const double openFraction = std::min(std::max(0.0, shutterAngle), maxRadians) / maxRadians;
-        const GfInterval interval = GetMayaHydraSceneIndex()->GetCurrentTimeSamplingInterval();
-        const double offset = paramName == HdCameraTokens->shutterOpen ? interval.GetMin()
-                                                                       : interval.GetMax();
-        return VtValue(offset * openFraction);
+        // For now, we use the global shutter. We will support per-camera shutter later.
+        // TBD if we will use Maya's shutterAngle or new fields like shutterOpen/Close.
+        const auto& params = GetMayaHydraSceneIndex()->GetParams();
+        return VtValue(double(
+            paramName == HdCameraTokens->shutterOpen ? params.motionSampleStart
+                                                     : params.motionSampleEnd));
     }
 
     if (paramName == HdCameraTokens->projection) {

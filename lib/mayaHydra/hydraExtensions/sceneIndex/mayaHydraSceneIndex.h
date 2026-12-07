@@ -219,6 +219,8 @@ public:
     VtValue GetMaterialResource(const SdfPath& id);
 
     GfInterval GetCurrentTimeSamplingInterval() const;
+    // The window motion samples are taken in with these parameters.
+    static GfInterval SamplingInterval(const MayaHydraParams& params);
 
     /// The current Maya frame, captured on the main thread at the start of
     /// UpdateRenderItems. For code reached during Hydra sync - velocity
@@ -287,8 +289,7 @@ public:
             return 0;
         }
         // Fast path 1 sample at current-frame
-        if (maxSampleCount == 1
-            || (!GetParams().motionSamplesEnabled() && GetParams().motionSampleStart == 0)) {
+        if (maxSampleCount == 1 || !GetParams().motionSamplesEnabled()) {
             times[0] = 0.0f;
             samples[0] = getValue();
             return 1;
@@ -347,7 +348,6 @@ public:
     static bool IsRenderItemOverrideEnabled() { return _renderItemOverrideEnabled; }
 
 private:
-
     MayaHydraSceneIndex(
         const MayaHydraInitData& initData,
         bool interactive);

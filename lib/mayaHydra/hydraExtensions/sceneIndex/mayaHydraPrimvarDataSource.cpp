@@ -15,6 +15,7 @@
 //
 
 #include "mayaHydraPrimvarDataSource.h"
+#include "mhContributingSampleTimes.h"
 
 #include <mayaHydraLib/adapters/adapter.h>
 #include <mayaHydraLib/adapters/renderItemAdapter.h>
@@ -230,17 +231,12 @@ bool MayaHydraPrimvarValueDataSource::GetContributingSampleTimesForInterval(
     std::vector<Time>* outSampleTimes)
 {
     _EnsureSamples();
-    if (_samples.size() <= 1) {
-        return false;
-    }
-    if (outSampleTimes) {
-        outSampleTimes->clear();
-        outSampleTimes->reserve(_samples.size());
-        for (const auto& sample : _samples) {
-            outSampleTimes->push_back(sample.first);
-        }
-    }
-    return true;
+    return MayaHydra::MhContributingSampleTimes(
+        _samples.size(),
+        [this](size_t i) { return _samples[i].first; },
+        startTime,
+        endTime,
+        outSampleTimes);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

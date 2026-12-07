@@ -15,6 +15,7 @@
 //
 
 #include "mayaHydraDataSource.h"
+#include "mhContributingSampleTimes.h"
 
 #include <mayaHydraLib/sceneIndex/mayaHydraDisplayStyleDataSource.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraPrimvarDataSource.h>
@@ -109,17 +110,8 @@ public:
         std::vector<Time>* outSampleTimes) override
     {
         _EnsureSamples();
-        if (_count <= 1) {
-            return false;
-        }
-        if (outSampleTimes) {
-            outSampleTimes->clear();
-            outSampleTimes->reserve(_count);
-            for (size_t i = 0; i < _count; ++i) {
-                outSampleTimes->push_back(_times[i]);
-            }
-        }
-        return true;
+        return MayaHydra::MhContributingSampleTimes(
+            _count, [this](size_t i) { return _times[i]; }, startTime, endTime, outSampleTimes);
     }
 
 private:

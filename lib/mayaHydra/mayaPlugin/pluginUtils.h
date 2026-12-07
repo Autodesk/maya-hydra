@@ -45,6 +45,13 @@ struct MtohRendererDescription
     PXR_NS::TfToken rendererName;
     PXR_NS::TfToken overrideName;
     PXR_NS::TfToken displayName;
+    // Whether the renderer supports motion blur, as it reports at plugin load.
+    // We need this to disable the motion blur button on the viewport toolbar if
+    // the renderer doesn't support it.
+    // Answers the <overrideName>SupportsMotionBlur() MEL procedure Maya's viewport toolbar asks.
+    // Queries render delegates with HdRendererPlugin::GetSceneIndexInputArgs(), and
+    // HdRenderDelegate::GetCapabilities() for those using the legacy path.
+    bool supportsMotionBlur = false;
 };
 
 using MtohRendererDescriptionVector = std::vector<MtohRendererDescription>;

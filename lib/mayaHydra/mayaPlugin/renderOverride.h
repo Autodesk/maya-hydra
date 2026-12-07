@@ -39,6 +39,7 @@
 #include <mayaHydraLib/sceneIndex/mayaViewportSceneIndex.h>
 #include <mayaHydraLib/mhWireframeColorInterfaceImp.h>
 #include <mayaHydraLib/mhLeadObjectPathTracker.h>
+#include <mayaHydraLib/sceneIndex/mhCameraShutterResolvingSceneIndex.h>
 #include <mayaHydraLib/sceneIndex/mhDirtySelectionColorsSceneIndex.h>
 #include <mayaHydraLib/sceneIndex/mhGenerativeProceduralResolvingSceneIndex.h>
 #include <mayaHydraLib/pick/mhPickHandlerFwd.h>
@@ -244,6 +245,12 @@ private:
     void              _SetCurrentFrameInHydraGlobalSceneIndex(double currentFrame);
 
     void              _SetRenderPurposeTags(const MayaHydraParams& delegateParams);
+
+    static bool _PanelHasMotionBlur(const MString& panelName);
+    // Every frame, check if motion blur is on for a given panel and update the camera.
+    void _UpdateMotionBlurredCamera(const std::string& panelKey, const SdfPath& cameraPath);
+    // Every frame, pass the shutter values to Maya for EM evaluation.
+    void _UpdateMotionBlurRequest();
     void _CreateSceneIndicesChainAfterMergingSceneIndex(const MHWRender::MDrawContext& drawContext);
     HdSceneIndexBaseRefPtr _CreatePassFilteringSceneIndex(Fvp::FramePassDataPtr& filteringData);
     VtValue _GetUsedGPUMemory() const;
@@ -583,6 +590,8 @@ private:
 
     MayaHydraSceneIndexRefPtr _mayaHydraSceneIndex;
     MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr _mayaViewportSceneIndex;
+    // Resolve global shutter vs per-camera shutter.
+    MAYAHYDRA_NS::MhCameraShutterResolvingSceneIndexRefPtr _cameraShutterResolvingSceneIndex;
     // Shared with the other render overrides: the Maya pick handler is unregistered with the
     // last one.
     MAYAHYDRA_NS::PickRegistrationPtr _mayaPickRegistration;
@@ -628,6 +637,8 @@ private:
     bool _needToReplaceSelection = false;
     const bool _isUsingHdSt = false;
     const bool _isUsingHdFlash = false;
+    // Whether any panel in this override has motion blur on and the renderer supports it.
+    bool       _motionBlurRequested = false;
     bool       _initializationAttempted = false;
     bool       _initializationSucceeded = false;
     bool       _hasDefaultLighting = false;

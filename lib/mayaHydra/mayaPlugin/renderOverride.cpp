@@ -146,6 +146,9 @@
 #include <maya/MDGMessage.h>
 #include <maya/MDrawContext.h>
 #include <maya/MFrameContext.h>
+#if defined(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+#include <maya/MPxRenderItemOverridePrivate.h>
+#endif
 #include <maya/MEventMessage.h>
 #include <maya/MGlobal.h>
 #include <maya/MNodeMessage.h>
@@ -1476,6 +1479,7 @@ MStatus MtohRenderOverride::Render(
     MayaHydraParams    delegateParams = _globals.delegateParams;
     delegateParams.displaySmoothMeshes
         = !(currentDisplayStyle & MHWRender::MFrameContext::kFlatShaded);
+    delegateParams.motionBlurRequested = _motionBlurRequested;
 
     if (!_initializationAttempted) {
         _InitHydraResources(drawContext, delegateParams);
@@ -1883,6 +1887,9 @@ MStatus MtohRenderOverride::Render(
     const SdfPath&                   cameraPath           = panelCamera.cameraPath;
     const std::optional<GfMatrix4d>& cameraPrimProjection = panelCamera.cameraPrimProjection;
     const std::optional<GfRange2f>&  solvedWindow         = panelCamera.solvedWindow;
+
+    // Every frame, check if motion blur is on for a given panel and update the camera.
+    _UpdateMotionBlurredCamera(panelKey, cameraPath);
 
     for (int i = 0; i < numFramePasses; ++i) {
         const hvt::FramePassPtr& currentPass = _GetFramePass(i);
@@ -2639,6 +2646,11 @@ void MtohRenderOverride::_InitHydraResources(
     _mayaViewportSceneIndex = MayaViewportSceneIndex::New(_inputSceneIndexOfFilteringSceneIndicesChain, _mayaHydraSceneIndex);
     _inputSceneIndexOfFilteringSceneIndicesChain = _mayaViewportSceneIndex;
 
+    // Resolve the shutter of cameras once the scenes are merged.
+    _cameraShutterResolvingSceneIndex
+        = MhCameraShutterResolvingSceneIndex::New(_inputSceneIndexOfFilteringSceneIndicesChain);
+    _inputSceneIndexOfFilteringSceneIndicesChain = _cameraShutterResolvingSceneIndex;
+
     _mayaPickRegistration = PickHandlerRegistry::Instance().Register(
         _mayaHydraSceneIndex->GetRprimPath(), MayaViewportSceneIndex::CreatePickHandler());
     TF_VERIFY(_mayaPickRegistration, "Maya pick handler registration failed.");
@@ -2834,6 +2846,7 @@ void MtohRenderOverride::ClearHydraResources(bool fullReset)
         _mayaViewportSceneIndex.Reset();
     }
 
+    _cameraShutterResolvingSceneIndex = nullptr;
     _displayStyleSceneIndex = nullptr;
     _pruneTexturesSceneIndex = nullptr;
     _defaultMaterialSceneIndex = nullptr;
@@ -3046,6 +3059,11 @@ void MtohRenderOverride::_RemovePanel(MString panelName)
 
     // Panel names can be reused, so drop this panel's display-style memo.
     _oldDisplayStyles.erase(std::string(panelName.asChar()));
+    // Its camera no longer blurs for it.
+    if (_cameraShutterResolvingSceneIndex) {
+        _cameraShutterResolvingSceneIndex->SetViewportCamera(
+            std::string(panelName.asChar()), SdfPath());
+    }
 
     auto foundPanelCallbacks = _FindPanelCallbacks(panelName);
     if (foundPanelCallbacks != _renderPanelCallbacks.end()) {
@@ -3213,6 +3231,9 @@ MStatus MtohRenderOverride::setup(const MString& destination)
             _PublishDeviceStreamSupport();
         }
     }
+
+    // Every frame, pass the shutter values to Maya for EM evaluation.
+    _UpdateMotionBlurRequest();
 
     // Track the mouse for hover highlighting. Idempotent. Installed regardless of the highlight
     // mode so that enabling hover takes effect on the next mouse move; when hover is off the cost
@@ -4436,6 +4457,50 @@ void MtohRenderOverride::_CreateFramePassesData()
                   }
                };
     }
+}
+
+bool MtohRenderOverride::_PanelHasMotionBlur(const MString& panelName)
+{
+#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
+    M3dView view;
+    return M3dView::getM3dViewFromModelPanel(panelName, view) == MS::kSuccess && view.motionBlur();
+#else
+    return false;
+#endif
+}
+
+void MtohRenderOverride::_UpdateMotionBlurredCamera(
+    const std::string& panelKey,
+    const SdfPath&     cameraPath)
+{
+    if (!_cameraShutterResolvingSceneIndex) {
+        return;
+    }
+    const bool blurred = _rendererDesc.supportsMotionBlur && _PanelHasMotionBlur(MString(panelKey.c_str()));
+    _cameraShutterResolvingSceneIndex->SetViewportCamera(
+        panelKey, blurred ? cameraPath : SdfPath());
+}
+
+void MtohRenderOverride::_UpdateMotionBlurRequest()
+{
+    // Does any panel this override draws have motion blur on?
+    bool anyPanelHasMotionBlur = false;
+    for (const auto& panelAndCallbacks : _renderPanelCallbacks) {
+        if (_PanelHasMotionBlur(panelAndCallbacks.first)) {
+            anyPanelHasMotionBlur = true;
+            break;
+        }
+    }
+    _motionBlurRequested = _rendererDesc.supportsMotionBlur && anyPanelHasMotionBlur;
+
+#if defined(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+    // Give Maya shutter values for the EM to evaluate.
+    MayaHydraParams params = _globals.delegateParams;
+    params.motionBlurRequested = _motionBlurRequested;
+    const GfInterval window = MayaHydraSceneIndex::SamplingInterval(params);
+    MHWRender::MRenderItemOverrideRegistry::setShutter(
+        static_cast<float>(window.GetMin()), static_cast<float>(window.GetMax()));
+#endif
 }
 
 void MtohRenderOverride::_SetRenderPurposeTags(const MayaHydraParams& delegateParams)

@@ -107,8 +107,97 @@ class TestCommand(unittest.TestCase):
             cmds.mayaHydra(**{flag: 1})
             self.assertTrue(cmds.objExists(
                 "defaultRenderGlobals.mtohMotionSampleStart"))
-            self.assertFalse(cmds.getAttr(
-                "defaultRenderGlobals.mtohMotionSampleStart"))            
+            # The global motion blur shutter defaults to half a frame on each side.
+            self.assertAlmostEqual(cmds.getAttr(
+                "defaultRenderGlobals.mtohMotionSampleStart"), -0.5)
+            self.assertAlmostEqual(cmds.getAttr(
+                "defaultRenderGlobals.mtohMotionSampleEnd"), 0.5)
+
+    # What: each Hydra render override tells Maya whether its viewports can turn on motion blur.
+    # How: look up the <overrideName>SupportsMotionBlur MEL proc that Maya's modelEditor checks.
+    # Expect: the proc exists and returns 0 or 1.
+    def test_supportsMotionBlurProc(self):
+        procName = STORM_OVERRIDE + "SupportsMotionBlur"
+        self.assertIn("procedure", mel.eval('whatIs "%s"' % procName))
+        # Storm declares motionBlurSupport = false.
+        self.assertEqual(mel.eval(procName + "()"), 0)
+
+    @unittest.skip("Waiting for Flash to report motion blur support")
+    def test_flashSupportsMotionBlur(self):
+        flashOverride = rendererUtils.getRendererOverrideName(rendererUtils.TEST_RENDERER_FLASH)
+        procName = flashOverride + "SupportsMotionBlur"
+        if "procedure" not in mel.eval('whatIs "%s"' % procName):
+            self.skipTest("HdFlash isn't available in this build")
+        # Flash declares motionBlurSupport = true in GetSceneIndexInputArgs().
+        self.assertEqual(mel.eval(procName + "()"), 1)
+        self.assertEqual(mel.eval("mtohRenderOverride_AnySupportsMotionBlur()"), 1)
+
+    def _shutterGroupsInOptionBox(self, override):
+        '''Opens the option box of override and returns, for each global shutter attribute shown
+        in it, the label of the group that holds it.'''
+        window = override + "OptionsWindow"
+        if cmds.window(window, exists=True):
+            cmds.deleteUI(window)
+        mel.eval(override + "OptionBox()")
+        return self._shutterGroupsInWindow(window)
+
+    def _shutterGroupsInWindow(self, window):
+        '''Returns, for each global shutter attribute shown in window, the label of the group
+        that holds it, then deletes window.'''
+        try:
+            groups = {}
+            for layout in cmds.lsUI(controlLayouts=True, long=True) or []:
+                if not layout.startswith(window + "|"):
+                    continue
+                try:
+                    attr = cmds.attrControlGrp(layout, query=True, attribute=True)
+                except RuntimeError:
+                    continue
+                attr = attr.split(".")[-1] if attr else ""
+                if attr not in ("mtohMotionSampleStart", "mtohMotionSampleEnd"):
+                    continue
+                parts = layout.split("|")
+                for i in range(len(parts) - 1, 0, -1):
+                    parent = "|".join(parts[:i])
+                    if cmds.frameLayout(parent, exists=True):
+                        groups[attr] = cmds.frameLayout(parent, query=True, label=True)
+                        break
+            return groups
+        finally:
+            cmds.deleteUI(window)
+
+    def test_globalShutterPlacement(self):
+        if cmds.about(batch=True):
+            self.skipTest("The option box needs the UI")
+        # Storm doesn't support motion blur: no shutter in its option box.
+        self.assertEqual(self._shutterGroupsInOptionBox(STORM_OVERRIDE), {})
+
+        # A renderer that supports motion blur shows it in "All renderers".
+        expected = {"mtohMotionSampleStart": "All renderers", "mtohMotionSampleEnd": "All renderers"}
+        window = cmds.window("mtohTestGlobalOptionsWindow")
+        cmds.columnLayout()
+        mel.eval("mtohRenderOverride_GlobalOptions(1, 0)")
+        self.assertEqual(self._shutterGroupsInWindow(window), expected)
+
+        flashOverride = rendererUtils.getRendererOverrideName(rendererUtils.TEST_RENDERER_FLASH)
+        if "procedure" not in mel.eval('whatIs "%sOptionBox"' % flashOverride):
+            return
+        # Flash too, and its motion blur and depth of field settings are in separate, expanded
+        # groups.
+        self.assertEqual(self._shutterGroupsInOptionBox(flashOverride), expected)
+        window = flashOverride + "OptionsWindow"
+        mel.eval(flashOverride + "OptionBox()")
+        try:
+            groups = {}
+            for layout in cmds.lsUI(controlLayouts=True, long=True) or []:
+                if layout.startswith(window + "|") and cmds.frameLayout(layout, exists=True):
+                    groups[cmds.frameLayout(layout, query=True, label=True)] = cmds.frameLayout(
+                        layout, query=True, collapse=True)
+        finally:
+            cmds.deleteUI(window)
+        self.assertNotIn("Motion blur and depth of field", groups)
+        self.assertIs(groups.get("Motion blur"), False)
+        self.assertIs(groups.get("Depth of field"), False)
 
     def test_versionInfo(self):
         self.assertGreaterEqual(cmds.mayaHydraBuildInfo(majorVersion=True), 0)
