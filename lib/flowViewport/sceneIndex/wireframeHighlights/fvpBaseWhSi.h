@@ -27,6 +27,7 @@
 #include <functional>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <unordered_map>
 
 namespace FVP_NS_DEF {
@@ -48,31 +49,32 @@ class MaterialDisplacementCache
 {
 public:
     /// Returns the cached value for \p materialPath, calling \p compute on a miss.
-    /// \p compute is called without holding the lock.
+    /// \p compute is called without holding the lock. Lookups take a shared lock, so
+    /// concurrent readers don't block each other once the cache is warm.
     template <typename Compute>
     bool GetOrCompute(const PXR_NS::SdfPath& materialPath, Compute&& compute)
     {
         {
-            std::lock_guard<std::mutex> lock(_mutex);
+            std::shared_lock<std::shared_mutex> lock(_mutex);
             const auto it = _cache.find(materialPath);
             if (it != _cache.end()) {
                 return it->second;
             }
         }
         const bool hasDisplacement = compute();
-        std::lock_guard<std::mutex> lock(_mutex);
+        std::unique_lock<std::shared_mutex> lock(_mutex);
         _cache.emplace(materialPath, hasDisplacement);
         return hasDisplacement;
     }
 
     void Erase(const PXR_NS::SdfPath& materialPath)
     {
-        std::lock_guard<std::mutex> lock(_mutex);
+        std::unique_lock<std::shared_mutex> lock(_mutex);
         _cache.erase(materialPath);
     }
 
 private:
-    std::mutex _mutex;
+    std::shared_mutex _mutex;
     std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _cache;
 };
 
