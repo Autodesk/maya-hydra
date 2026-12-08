@@ -25,7 +25,9 @@
 #include <pxr/imaging/hd/selectionSchema.h>
 
 #include <functional>
+#include <mutex>
 #include <set>
+#include <unordered_map>
 
 namespace FVP_NS_DEF {
 
@@ -36,6 +38,42 @@ enum InstancingPathsCollectionDirection {
     Prototypes = 1 << 0,
     InstancedBy = 1 << 1,
     Bidirectional = Prototypes | InstancedBy
+};
+
+/// Caches whether a material has displacement, by material path.
+///
+/// Thread-safe: it is queried from material binding data sources, which Hydra
+/// can read in parallel (e.g. HdsiUnboundMaterialPruningSceneIndex::_PrimsAdded).
+class MaterialDisplacementCache
+{
+public:
+    /// Returns the cached value for \p materialPath, calling \p compute on a miss.
+    /// \p compute is called without holding the lock.
+    template <typename Compute>
+    bool GetOrCompute(const PXR_NS::SdfPath& materialPath, Compute&& compute)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            const auto it = _cache.find(materialPath);
+            if (it != _cache.end()) {
+                return it->second;
+            }
+        }
+        const bool hasDisplacement = compute();
+        std::lock_guard<std::mutex> lock(_mutex);
+        _cache.emplace(materialPath, hasDisplacement);
+        return hasDisplacement;
+    }
+
+    void Erase(const PXR_NS::SdfPath& materialPath)
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _cache.erase(materialPath);
+    }
+
+private:
+    std::mutex _mutex;
+    std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _cache;
 };
 
 // Pixar declarePtrs.h TF_DECLARE_REF_PTRS macro unusable, places resulting
@@ -216,7 +254,7 @@ protected:
     std::map<PXR_NS::SdfPath, std::set<SelectionKey>> _primPathsToSelections;
     std::set<PXR_NS::SdfPath> _selectionPaths;
 
-    mutable std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _materialDisplacementCache;
+    mutable MaterialDisplacementCache _materialDisplacementCache;
 };
 
 // Repath instancing-related data sources by replacing srcPrefix with dstPrefix.

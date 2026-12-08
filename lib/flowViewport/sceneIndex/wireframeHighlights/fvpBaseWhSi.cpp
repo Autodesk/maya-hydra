@@ -366,7 +366,7 @@ public:
         HdContainerDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache);
+        Fvp::MaterialDisplacementCache& displacementCache);
 
     TfTokenVector GetNames() override;
 
@@ -376,7 +376,7 @@ private:
     HdContainerDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& _displacementCache;
+    Fvp::MaterialDisplacementCache& _displacementCache;
 };
 
 class _MaterialBlockingVectorDataSource : public HdVectorDataSource {
@@ -387,7 +387,7 @@ public:
         HdVectorDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache);
+        Fvp::MaterialDisplacementCache& displacementCache);
 
     size_t GetNumElements() override;
 
@@ -397,14 +397,14 @@ private:
     HdVectorDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& _displacementCache;
+    Fvp::MaterialDisplacementCache& _displacementCache;
 };
 
 _MaterialBlockingContainerDataSource::_MaterialBlockingContainerDataSource(
     HdContainerDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken&                                    materialPathToken,
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache)
+    Fvp::MaterialDisplacementCache& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -444,18 +444,10 @@ HdDataSourceBaseHandle _MaterialBlockingContainerDataSource::Get(const TfToken& 
     if (name == _materialPathToken) {
         auto childPathDataSource = HdTypedSampledDataSource<SdfPath>::Cast(childDataSource);
         if (childPathDataSource) {
-            auto materialPath = childPathDataSource->GetTypedValue(0);
-            bool hasDisplacement = false;
-            
-            auto cacheIt = _displacementCache.find(materialPath);
-            if (cacheIt != _displacementCache.end()) {
-                hasDisplacement = cacheIt->second;
-            } else {
-                auto materialPrim = _inputSceneIndex->GetPrim(materialPath);
-                hasDisplacement = Fvp::MaterialHasDisplacement(materialPrim);
-                _displacementCache.emplace(materialPath, hasDisplacement);
-            }
-            
+            const SdfPath materialPath = childPathDataSource->GetTypedValue(0);
+            const bool hasDisplacement = _displacementCache.GetOrCompute(materialPath, [&]() {
+                return Fvp::MaterialHasDisplacement(_inputSceneIndex->GetPrim(materialPath));
+            });
             if (hasDisplacement) {
                 return childDataSource;
             }
@@ -470,7 +462,7 @@ _MaterialBlockingVectorDataSource::_MaterialBlockingVectorDataSource(
     HdVectorDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken& materialPathToken, 
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache)
+    Fvp::MaterialDisplacementCache& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -751,7 +743,7 @@ void BaseWhSi::_PrimsRemoved(
     _SendPrimsRemoved(entries);
     HdSceneIndexObserver::RemovedPrimEntries filteredEntries;
     for (const auto& entry : entries) {
-        _materialDisplacementCache.erase(entry.primPath);
+        _materialDisplacementCache.Erase(entry.primPath);
         if (!IsExcludedPath(entry.primPath)) {
             filteredEntries.emplace_back(entry);
             auto itFullySelectedPath = FindSelfOrFirstChild(entry.primPath, _fullySelectedPaths);
@@ -776,7 +768,7 @@ void BaseWhSi::_PrimsDirtied(
     std::vector<SdfPath> selectionChangePaths;
     for (const auto& entry : entries) {
         if (entry.dirtyLocators.Intersects(materialLocator)) {
-            _materialDisplacementCache.erase(entry.primPath);
+            _materialDisplacementCache.Erase(entry.primPath);
         }
 
         // perform those two fast checks before executing IsExcludedPath
