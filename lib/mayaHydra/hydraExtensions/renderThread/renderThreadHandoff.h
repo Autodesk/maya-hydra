@@ -61,17 +61,17 @@ struct CompletedFrame
     uint64_t frameId{0};
 
     /// The color AOV texture handle.
-    pxr::HgiTextureHandle srcColor;
+    PXR_NS::HgiTextureHandle srcColor;
 
     /// The depth AOV texture handle (may be empty if no depth AOV).
-    pxr::HgiTextureHandle srcDepth;
+    PXR_NS::HgiTextureHandle srcDepth;
 
     /// The Hgi that produced the textures. Used by the present bridge to
     /// select the composite path (GL->GL or VK->GL).
-    pxr::Hgi* srcHgi{nullptr};
+    PXR_NS::Hgi* srcHgi{nullptr};
 
     /// The render region (left, bottom, width, height) for the composite.
-    pxr::GfVec4i dstRegion{0, 0, 0, 0};
+    PXR_NS::GfVec4i dstRegion{0, 0, 0, 0};
 
     /// THIS frame's GPU fence, carried with the frame rather than read from a
     /// shared slot, so the main thread waits for the work that produced the
@@ -90,7 +90,7 @@ struct CompletedFrame
     /// (Vulkan, Metal). The interop then owns the copy and its ordering, so
     /// srcColor and srcDepth are the live AOV, kept only for diagnostics, and
     /// copyIndex is -1.
-    pxr::HgiInteropFrame interopFrame;
+    PXR_NS::HgiInteropFrame interopFrame;
 #endif
 
     bool valid{false};
