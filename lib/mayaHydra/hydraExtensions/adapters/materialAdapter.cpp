@@ -375,13 +375,8 @@ private:
         // value set with nothing deferred: an attribute-changed message nested in this set
         // already sent it, before this value was stored (see
         // MayaHydraAdapter::FlushDeferredDirty).
-        const auto structureMask = static_cast<MNodeMessage::AttributeMessage>(
-            MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken
-            | MNodeMessage::kAttributeAdded | MNodeMessage::kAttributeRemoved
-            | MNodeMessage::kAttributeRenamed | MNodeMessage::kAttributeArrayAdded
-            | MNodeMessage::kAttributeArrayRemoved);
         if ((msg & MNodeMessage::kAttributeSet) && adapter->FlushDeferredDirty()
-            && !(msg & structureMask)) {
+            && !MayaHydraAdapter::IsAttributeStructureMessage(msg, true)) {
             return;
         }
         if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(plug)) {

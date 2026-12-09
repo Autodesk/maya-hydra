@@ -240,12 +240,18 @@ bool MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(MNodeMessage::At
     return (msg & mask) != 0;
 }
 
-bool MayaHydraAdapter::IsAttributeStructureMessage(MNodeMessage::AttributeMessage msg)
+bool MayaHydraAdapter::IsAttributeStructureMessage(
+    MNodeMessage::AttributeMessage msg,
+    bool                           includeConnections)
 {
     const MNodeMessage::AttributeMessage mask = static_cast<MNodeMessage::AttributeMessage>(
         MNodeMessage::kAttributeRemoved | MNodeMessage::kAttributeAdded
         | MNodeMessage::kAttributeRenamed);
-    return (msg & mask) != 0;
+    const MNodeMessage::AttributeMessage connectionMask
+        = static_cast<MNodeMessage::AttributeMessage>(
+            MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken
+            | MNodeMessage::kAttributeArrayAdded | MNodeMessage::kAttributeArrayRemoved);
+    return (msg & (includeConnections ? (mask | connectionMask) : mask)) != 0;
 }
 
 // Normalize the plug, filter non extension/dynamic attrs, then mark primvars dirty if allowed.
