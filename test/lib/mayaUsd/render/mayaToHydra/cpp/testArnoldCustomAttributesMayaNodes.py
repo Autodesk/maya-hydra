@@ -77,6 +77,16 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.setAttr(self._dirLightShape + ".aiColorTemperature", 3200.0)
         cmds.refresh()
 
+    def _setupPointLight(self):
+        with PluginLoaded('mtoa'):
+            point_shape = cmds.pointLight(name='arnoldAttrPointLight', intensity=1.0)
+            self._pointLightShape = cmds.ls(point_shape, long=True)[0]
+            cmds.setAttr(self._pointLightShape + ".aiRadius", 2.0)
+            cmds.setAttr(self._pointLightShape + ".aiExposure", 15.0)
+            cmds.setAttr(self._pointLightShape + ".aiUseColorTemperature", 1)
+            cmds.setAttr(self._pointLightShape + ".aiColorTemperature", 4000.0)
+        cmds.refresh()
+
     def _setupAreaLight(self):
         with PluginLoaded('mtoa'):
             shape = cmds.shadingNode(
@@ -113,6 +123,14 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.mayaHydraCppTest(
                 self._dirLightShape,
                 f="ArnoldCustomAttributesMayaNodes.directionalLightAttributes")
+
+    def test_pointLightAttributes(self):
+        self._setArnoldRenderer()
+        self._setupPointLight()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(
+                self._pointLightShape,
+                f="ArnoldCustomAttributesMayaNodes.pointLightAttributes")
 
     def test_areaLightArnoldPrimvars(self):
         self._setArnoldRenderer()

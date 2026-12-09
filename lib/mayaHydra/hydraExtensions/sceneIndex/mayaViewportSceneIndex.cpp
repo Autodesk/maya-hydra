@@ -27,10 +27,12 @@
 
 #include <flowViewport/colorPreferences/fvpColorPreferencesTokens.h>
 
+#include <maya/MDagPath.h>
 #include <maya/MDrawContext.h>
 #include <maya/MGlobal.h>
 #include <maya/MItSelectionList.h>
 #include <maya/MMaterial.h>
+#include <maya/MObjectHandle.h>
 #include <maya/MSelectionList.h>
 
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
@@ -43,6 +45,9 @@
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/usdImaging/usdImaging/tokens.h>
+
+#include <algorithm>
+#include <unordered_map>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -295,7 +300,7 @@ void MayaViewportSceneIndex::Update(const MDrawContext& viewportDrawContext)
     const bool isXRayEnabled = (viewportDrawContext.getDisplayStyle() & MHWRender::MFrameContext::kXray);
     if (_isXRayEnabled != isXRayEnabled) {
         _isXRayEnabled = isXRayEnabled;
-        auto materialAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraMaterialAdapter>();
+        const auto& materialAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraMaterialAdapter>();
         for (const auto& [id, adapter] : materialAdapters) {
             adapter->EnableXRayShadingMode(_isXRayEnabled);
         }
@@ -307,7 +312,7 @@ void MayaViewportSceneIndex::Update(const MDrawContext& viewportDrawContext)
         // The value has changed, we are calling SetPlaybackChanged so that every render item that
         // has its visibility dependent on the playback state should dirty its Hydra visibility flag
         // so it gets recomputed.
-        auto renderItemAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraRenderItemAdapter>();
+        const auto& renderItemAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraRenderItemAdapter>();
         for (const auto& [id, adapter] : renderItemAdapters) {
             adapter->SetPlaybackState(_isPlaybackRunning);
         }
@@ -322,23 +327,21 @@ void MayaViewportSceneIndex::_UpdateActiveLights(const MDrawContext& viewportDra
     // _disabledLightPrims for the lights management scene index to disable.  It may be
     // possible to simplify by always using the lights management scene index.
 
-    MayaHydraSceneIndex::LightDagPathMap globalLightPaths = _mayaDataSceneIndex->GetGlobalLightPaths();
-    MayaHydraSceneIndex::LightDagPathMap activeLightPaths;
+    // Runs every viewport refresh, so it matches paths by node and MDagPath
+    // equality rather than building full path name strings for every light.
+    const auto& lightAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraLightAdapter>();
     constexpr auto considerAllSceneLights = MHWRender::MDrawContext::kFilteredIgnoreLightLimit;
     MStatus        status;
     const auto     numLights = viewportDrawContext.numberOfActiveLights(considerAllSceneLights, &status);
 
-    if ((!status || numLights == 0) && (0 == globalLightPaths.size())) {
-        auto lightAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraLightAdapter>();
-        for (const auto& [id, adapter] : lightAdapters) {
-            adapter->RemovePrim(); // Turn off all lights
-        }
+    if ((!status || numLights == 0) && lightAdapters.empty()) {
         return;
     }
 
-    MIntArray intVals;
-    MMatrix   matrixVal;
-    for (auto i = decltype(numLights) { 0 }; i < numLights; ++i) {
+    // Active lights by shape node; a multimap because instanced lights share it.
+    std::unordered_multimap<unsigned int, MDagPath> activeLightPaths;
+    activeLightPaths.reserve(status ? numLights : 0);
+    for (auto i = decltype(numLights) { 0 }; status && i < numLights; ++i) {
         auto* lightParam = viewportDrawContext.getLightParameterInformation(i, considerAllSceneLights);
         if (lightParam == nullptr) {
             continue;
@@ -351,26 +354,18 @@ void MayaViewportSceneIndex::_UpdateActiveLights(const MDrawContext& viewportDra
             // If this is a UFE light created by maya-usd, it will have already added it to Hydra
             continue;
         }
-
-        // We do a fast look up here for any new lights that may have been added
-        auto found = globalLightPaths.find(lightPath.fullPathName().asChar());
-        if (found != globalLightPaths.end())
-            activeLightPaths.emplace(lightPath.fullPathName().asChar(), lightPath);
-
-        if (!lightParam->getParameter(MHWRender::MLightParameterInformation::kShadowOn, intVals)
-            || intVals.length() < 1 || intVals[0] != 1) {
-            continue;
-        }
+        activeLightPaths.emplace(MObjectHandle(lightPath.node()).hashCode(), lightPath);
     }
 
     // Store disabled lights, for the lights management scene index
     std::set<SdfPath> disabledLights;
-    auto lightAdapters = _mayaDataSceneIndex->GetAdapterMap<MayaHydraLightAdapter>();
     for (const auto& [id, adapter] : lightAdapters) {
-        auto itActiveLightPath = activeLightPaths.find(adapter->GetDagPath().fullPathName().asChar());
-        if (itActiveLightPath != activeLightPaths.end()) {
-            activeLightPaths.erase(itActiveLightPath);
-        } else {
+        const MDagPath& adapterPath = adapter->GetDagPath();
+        const auto [first, last]
+            = activeLightPaths.equal_range(MObjectHandle(adapterPath.node()).hashCode());
+        const bool active = std::any_of(
+            first, last, [&adapterPath](const auto& entry) { return entry.second == adapterPath; });
+        if (!active) {
             // Skip dome lights as Maya numberOfActiveLights API doesn't count active dome lights
             if (adapter->LightType() != HdPrimTypeTokens->domeLight) {
                 disabledLights.insert(adapter->GetID());

@@ -19,8 +19,9 @@
 // Arnold renderer and creates the required scene nodes.
 //
 // Mesh/Camera ai* attrs -> arnold:* primvars (mtoaSIP _RemapMtoaAiName).
-// Light param attrs (aiExposure, aiColorTemperature) -> HdLight schema (light.exposure,
-// light.colorTemperature) via MayaHydraLightAdapter.
+// Light param attrs (aiExposure, aiUseColorTemperature, aiColorTemperature, aiRadius) ->
+// HdLight schema (light.exposure, light.enableColorTemperature, light.colorTemperature,
+// light.radius) via MayaHydraLightAdapter.
 // Light non-param ai* attrs (aiAngle, aiResolution, aiSpread, aiRoundness) ->
 // arnold:* primvars.
 //
@@ -226,6 +227,70 @@ TEST(ArnoldCustomAttributesMayaNodes, directionalLightAttributes)
     auto colorTempDs = HdSampledDataSource::Cast(container->Get(HdLightTokens->colorTemperature));
     ASSERT_TRUE(colorTempDs);
     EXPECT_NEAR(GetFloatValue(colorTempDs), 3200.0f, 1e-3f)
+        << "aiColorTemperature should map to light.colorTemperature";
+    auto enableColorTempDs = HdBoolDataSource::Cast(
+        container->Get(HdLightTokens->enableColorTemperature));
+    ASSERT_TRUE(enableColorTempDs);
+    EXPECT_TRUE(enableColorTempDs->GetTypedValue(0.0f))
+        << "aiUseColorTemperature should map to light.enableColorTemperature";
+}
+
+// What: pointLight Arnold attrs map to sphereLight schema inputs.
+// How:  Python creates pointLight with aiRadius=2, aiExposure=15,
+//       aiUseColorTemperature=1, aiColorTemperature=4000.
+// Expect: sphereLight with radius=2, treatAsPoint=false, exposure=15,
+//         enableColorTemperature=true, colorTemperature=4000.
+TEST(ArnoldCustomAttributesMayaNodes, pointLightAttributes)
+{
+    auto [argc, argv] = getTestingArgs();
+    ASSERT_GE(argc, 1);
+    const std::string shapeFull(argv[0]);
+    const std::string shapeNamePart = GetShapeNameFromFullPath(shapeFull);
+
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    ASSERT_GT(sceneIndices.size(), 0u);
+
+    HdSceneIndexBaseRefPtr si = FindTerminalSceneIndexWithPrim(
+        sceneIndices, shapeNamePart, HdPrimTypeTokens->sphereLight);
+    ASSERT_TRUE(si) << "sphereLight prim for '" << shapeNamePart
+                    << "' not found in any scene index";
+
+    SceneIndexInspector inspector(si);
+    PrimEntriesVector   found = inspector.FindPrims(
+        CreatePrimPredicate(shapeNamePart, HdPrimTypeTokens->sphereLight), 1);
+    ASSERT_GE(found.size(), 1u);
+
+    const HdSceneIndexPrim& prim = found.front().prim;
+    ASSERT_NE(prim.dataSource, nullptr);
+
+    HdLightSchema lightSchema = HdLightSchema::GetFromParent(prim.dataSource);
+    ASSERT_TRUE(lightSchema);
+    auto container = lightSchema.GetContainer();
+    ASSERT_TRUE(container);
+
+    auto radiusDs = HdSampledDataSource::Cast(container->Get(HdLightTokens->radius));
+    ASSERT_TRUE(radiusDs);
+    EXPECT_NEAR(GetFloatValue(radiusDs), 2.0f, 1e-5f) << "aiRadius should map to light.radius";
+
+    auto treatAsPointDs = HdBoolDataSource::Cast(container->Get(TfToken("treatAsPoint")));
+    ASSERT_TRUE(treatAsPointDs);
+    EXPECT_FALSE(treatAsPointDs->GetTypedValue(0.0f))
+        << "A point light with a non-zero aiRadius should not be treated as a point";
+
+    auto exposureDs = HdSampledDataSource::Cast(container->Get(HdLightTokens->exposure));
+    ASSERT_TRUE(exposureDs);
+    EXPECT_NEAR(GetFloatValue(exposureDs), 15.0f, 1e-5f)
+        << "aiExposure should map to light.exposure";
+
+    auto enableColorTempDs = HdBoolDataSource::Cast(
+        container->Get(HdLightTokens->enableColorTemperature));
+    ASSERT_TRUE(enableColorTempDs);
+    EXPECT_TRUE(enableColorTempDs->GetTypedValue(0.0f))
+        << "aiUseColorTemperature should map to light.enableColorTemperature";
+
+    auto colorTempDs = HdSampledDataSource::Cast(container->Get(HdLightTokens->colorTemperature));
+    ASSERT_TRUE(colorTempDs);
+    EXPECT_NEAR(GetFloatValue(colorTempDs), 4000.0f, 1e-3f)
         << "aiColorTemperature should map to light.colorTemperature";
 }
 

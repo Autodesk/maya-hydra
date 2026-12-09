@@ -369,7 +369,7 @@ TEST(LightPrimvars, ParamAttributesMatchGetLogic)
         // GetMayaLightParams
         "intensity", "color", "shadowColor",
         "aiExposure", "aiNormalize", "aiDiffuse", "aiSpecular",
-        "aiEnableTemperature", "aiColorTemperature",
+        "aiUseColorTemperature", "aiColorTemperature", "aiRadius",
         // _CalculateShadowParams, _CalculateShadowProjectionMatrix
         "decayRate", "emitDiffuse", "emitSpecular",
         "dmapResolution", "dmapBias", "dmapFilterSize",

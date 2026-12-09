@@ -62,24 +62,23 @@ public:
 
         MayaHydra::DgAccessLock dgLock;
 
-        auto sizeScaled = [=](int index) {
-            constexpr float             defaultSizeForAreaLights[2] { 2.0f, 2.0f };
+        // A Maya area light is a 2x2 quad resized by scaling its transform. As UsdLux
+        // specifies, the renderer applies the transform's scale, so only the unscaled size is
+        // reported. Storm ignores the transform's scale when it weights unnormalized lights by
+        // area, so it gets the scale baked into the size.
+        const bool isWidth
+            = (paramName == HdLightTokens->width) || (paramName == UsdLuxTokens->inputsWidth);
+        const bool isHeight
+            = (paramName == HdLightTokens->height) || (paramName == UsdLuxTokens->inputsHeight);
+        if (isWidth || isHeight) {
+            constexpr float unscaled = 2.0f;
+            if (!GetMayaHydraSceneIndex()->IsHdSt()) {
+                return VtValue(unscaled);
+            }
             double                      scale[3] = { 1.0, 1.0, 1.0 };
             const MTransformationMatrix modelMatrix(GetDagPath().inclusiveMatrix());
             modelMatrix.getScale(scale, MSpace::kWorld);
-            const float sizeScaled = defaultSizeForAreaLights[index] * scale[index];
-            return VtValue(sizeScaled);
-        };
-
-        // To increase the width or height of a maya area light, you need to scale the shape
-        //  so apply the scaling factor to the default width and height of 2
-        if ((paramName == HdLightTokens->width) || (paramName == UsdLuxTokens->inputsWidth)) {
-            constexpr int widthIndex = 0;
-            return sizeScaled(widthIndex);
-        } else if (
-            (paramName == HdLightTokens->height) || (paramName == UsdLuxTokens->inputsHeight)) {
-            constexpr int heightIndex = 1;
-            return sizeScaled(heightIndex);
+            return VtValue(float(unscaled * scale[isWidth ? 0 : 1]));
         } else if (
             (paramName == HdLightTokens->intensity)
             || (paramName == UsdLuxTokens->inputsIntensity)) {
