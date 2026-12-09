@@ -4459,11 +4459,12 @@ void MtohRenderOverride::_CreateFramePassesData()
     }
 }
 
-bool MtohRenderOverride::_PanelHasMotionBlur(const MString& panelName)
+bool MtohRenderOverride::_PanelIsVisibleWithMotionBlur(const MString& panelName)
 {
 #ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
     M3dView view;
-    return M3dView::getM3dViewFromModelPanel(panelName, view) == MS::kSuccess && view.motionBlur();
+    return M3dView::getM3dViewFromModelPanel(panelName, view) == MS::kSuccess && view.isVisible()
+        && view.motionBlur();
 #else
     return false;
 #endif
@@ -4476,19 +4477,24 @@ void MtohRenderOverride::_UpdateMotionBlurredCamera(
     if (!_cameraShutterResolvingSceneIndex) {
         return;
     }
-    const bool blurred = _rendererDesc.supportsMotionBlur && _PanelHasMotionBlur(MString(panelKey.c_str()));
+    const bool blurred = _rendererDesc.supportsMotionBlur && _PanelIsVisibleWithMotionBlur(MString(panelKey.c_str()));
     _cameraShutterResolvingSceneIndex->SetViewportCamera(
         panelKey, blurred ? cameraPath : SdfPath());
 }
 
 void MtohRenderOverride::_UpdateMotionBlurRequest()
 {
-    // Does any panel this override draws have motion blur on?
+    // Does any visible panel this override draws have motion blur on?
     bool anyPanelHasMotionBlur = false;
     for (const auto& panelAndCallbacks : _renderPanelCallbacks) {
-        if (_PanelHasMotionBlur(panelAndCallbacks.first)) {
+        if (_PanelIsVisibleWithMotionBlur(panelAndCallbacks.first)) {
             anyPanelHasMotionBlur = true;
-            break;
+        } else if (_cameraShutterResolvingSceneIndex) {
+            // If the panel is hidden, set shutterOpen/Close to 0. Render delegates decide whether a
+            // camera has motion blur based on the shutter values. We want to avoid motion sampling
+            // for panels that are not visible.
+            _cameraShutterResolvingSceneIndex->SetViewportCamera(
+                std::string(panelAndCallbacks.first.asChar()), SdfPath());
         }
     }
     _motionBlurRequested = _rendererDesc.supportsMotionBlur && anyPanelHasMotionBlur;

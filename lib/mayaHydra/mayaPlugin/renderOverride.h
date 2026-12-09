@@ -246,7 +246,7 @@ private:
 
     void              _SetRenderPurposeTags(const MayaHydraParams& delegateParams);
 
-    static bool _PanelHasMotionBlur(const MString& panelName);
+    static bool _PanelIsVisibleWithMotionBlur(const MString& panelName);
     // Every frame, check if motion blur is on for a given panel and update the camera.
     void _UpdateMotionBlurredCamera(const std::string& panelKey, const SdfPath& cameraPath);
     // Every frame, pass the shutter values to Maya for EM evaluation.
