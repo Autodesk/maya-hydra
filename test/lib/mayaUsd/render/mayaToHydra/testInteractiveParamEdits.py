@@ -33,20 +33,6 @@ import mayaUtils
 import mtohUtils
 
 
-def _meanLuminance(imagePath):
-    '''Mean Rec.709 luminance (0-255) of an image, sampled every 4th pixel.'''
-    from PySide6.QtGui import QImage
-    image = QImage(imagePath)
-    total = 0.0
-    count = 0
-    for y in range(0, image.height(), 4):
-        for x in range(0, image.width(), 4):
-            c = image.pixelColor(x, y)
-            total += 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()
-            count += 1
-    return total / max(count, 1)
-
-
 def _meanAbsDifference(imagePath1, imagePath2):
     '''Mean per-channel absolute difference (0-255) of two same-size images, every 2nd pixel.'''
     from PySide6.QtGui import QImage
