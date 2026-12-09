@@ -366,7 +366,7 @@ public:
         HdContainerDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        Fvp::MaterialDisplacementCache& displacementCache);
+        const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache);
 
     TfTokenVector GetNames() override;
 
@@ -376,7 +376,7 @@ private:
     HdContainerDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    Fvp::MaterialDisplacementCache& _displacementCache;
+    std::shared_ptr<Fvp::MaterialDisplacementCache> const _displacementCache;
 };
 
 class _MaterialBlockingVectorDataSource : public HdVectorDataSource {
@@ -387,7 +387,7 @@ public:
         HdVectorDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        Fvp::MaterialDisplacementCache& displacementCache);
+        const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache);
 
     size_t GetNumElements() override;
 
@@ -397,14 +397,14 @@ private:
     HdVectorDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    Fvp::MaterialDisplacementCache& _displacementCache;
+    std::shared_ptr<Fvp::MaterialDisplacementCache> const _displacementCache;
 };
 
 _MaterialBlockingContainerDataSource::_MaterialBlockingContainerDataSource(
     HdContainerDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken&                                    materialPathToken,
-    Fvp::MaterialDisplacementCache& displacementCache)
+    const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -445,7 +445,7 @@ HdDataSourceBaseHandle _MaterialBlockingContainerDataSource::Get(const TfToken& 
         auto childPathDataSource = HdTypedSampledDataSource<SdfPath>::Cast(childDataSource);
         if (childPathDataSource) {
             const SdfPath materialPath = childPathDataSource->GetTypedValue(0);
-            const bool hasDisplacement = _displacementCache.GetOrCompute(materialPath, [&]() {
+            const bool hasDisplacement = _displacementCache->GetOrCompute(materialPath, [&]() {
                 return Fvp::MaterialHasDisplacement(_inputSceneIndex->GetPrim(materialPath));
             });
             if (hasDisplacement) {
@@ -462,7 +462,7 @@ _MaterialBlockingVectorDataSource::_MaterialBlockingVectorDataSource(
     HdVectorDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken& materialPathToken, 
-    Fvp::MaterialDisplacementCache& displacementCache)
+    const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -719,7 +719,7 @@ void BaseWhSi::_PrimsAdded(
     // Prims can be re-added without being removed first (resync), so drop their cached
     // displacement. Done before notifying, as observers can read the bindings right away.
     for (const auto& entry : entries) {
-        _materialDisplacementCache.Erase(entry.primPath);
+        _materialDisplacementCache->Erase(entry.primPath);
     }
     _SendPrimsAdded(entries);
     HdSceneIndexObserver::AddedPrimEntries filteredEntries;
@@ -748,7 +748,7 @@ void BaseWhSi::_PrimsRemoved(
     // A removed entry removes its whole subtree. Done before notifying, as observers can read
     // the bindings right away.
     for (const auto& entry : entries) {
-        _materialDisplacementCache.EraseSelfAndDescendants(entry.primPath);
+        _materialDisplacementCache->EraseSelfAndDescendants(entry.primPath);
     }
     _SendPrimsRemoved(entries);
     HdSceneIndexObserver::RemovedPrimEntries filteredEntries;
@@ -774,7 +774,7 @@ void BaseWhSi::_PrimsDirtied(
     // Done before notifying, as observers can read the bindings right away.
     for (const auto& entry : entries) {
         if (entry.dirtyLocators.Intersects(materialLocator)) {
-            _materialDisplacementCache.Erase(entry.primPath);
+            _materialDisplacementCache->Erase(entry.primPath);
         }
     }
     _SendPrimsDirtied(entries);

@@ -26,6 +26,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -270,7 +271,9 @@ protected:
     std::map<PXR_NS::SdfPath, std::set<SelectionKey>> _primPathsToSelections;
     std::set<PXR_NS::SdfPath> _selectionPaths;
 
-    mutable MaterialDisplacementCache _materialDisplacementCache;
+    // Shared with the material binding data sources, which can outlive this scene index.
+    const std::shared_ptr<MaterialDisplacementCache> _materialDisplacementCache
+        = std::make_shared<MaterialDisplacementCache>();
 };
 
 // Repath instancing-related data sources by replacing srcPrefix with dstPrefix.
