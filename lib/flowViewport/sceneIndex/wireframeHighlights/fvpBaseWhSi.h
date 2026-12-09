@@ -25,10 +25,10 @@
 #include <pxr/imaging/hd/selectionSchema.h>
 
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
-#include <unordered_map>
 
 namespace FVP_NS_DEF {
 
@@ -73,9 +73,23 @@ public:
         _cache.erase(materialPath);
     }
 
+    /// Erases \p path and all its descendants, e.g. when a subtree is removed.
+    void EraseSelfAndDescendants(const PXR_NS::SdfPath& path)
+    {
+        std::unique_lock<std::shared_mutex> lock(_mutex);
+        // Descendants are contiguous after their ancestor in std::map's ordering.
+        const auto itBegin = _cache.lower_bound(path);
+        auto       itEnd = itBegin;
+        while (itEnd != _cache.end() && itEnd->first.HasPrefix(path)) {
+            ++itEnd;
+        }
+        _cache.erase(itBegin, itEnd);
+    }
+
 private:
     std::shared_mutex _mutex;
-    std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _cache;
+    // Ordered, so that a subtree can be erased.
+    std::map<PXR_NS::SdfPath, bool> _cache;
 };
 
 // Pixar declarePtrs.h TF_DECLARE_REF_PTRS macro unusable, places resulting
