@@ -25,6 +25,7 @@
 
 #include "pluginUtils.h"
 
+#include "pluginDebugCodes.h"
 #include "renderGlobals.h"
 #include "tokens.h"
 
@@ -32,6 +33,9 @@
 
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/imaging/glf/contextCaps.h>
+#include <pxr/imaging/hgi/capabilities.h>
+#include <pxr/imaging/hgi/hgi.h>
+#include <pxr/imaging/hgi/tokens.h>
 #if HD_API_VERSION >= 98 // PXR_VERSION > 2605
 #include <pxr/imaging/hd/rendererCreateArgsSchema.h>
 #endif
@@ -71,6 +75,33 @@ const std::unordered_map<TfToken, VtValue, TfToken::HashFunctor>& _RenderSetting
         { TfToken("hdFlash:useAsyncTextureLoading"), VtValue(false) },
     };
     return overrides;
+}
+
+// Flash's highest lighting tier on this machine (HdFlLightingTier). This follows
+// HdFlRenderPipeline::DetectMaxLightingTier, which only runs once Flash has a device: the
+// ray-traced tiers need hardware ray tracing, which only the Vulkan and Metal backends of a USD
+// with HGI ray tracing report. Flash can still cap lower (no path-trace stage, few OpenGL SSBO
+// bindings) and clamps a higher tier itself.
+int _DetectFlashMaxLightingTier()
+{
+    constexpr int kSoftShadows = 2;
+    constexpr int kPathTraced = 6;
+#if __has_include(<pxr/imaging/hgi/accelerationStructure.h>)
+    // The device the viewport would create, see MtohRenderOverride.
+    const HgiUniquePtr hgi = Hgi::CreatePlatformDefaultHgi();
+    const bool         hasRT = hgi && hgi->IsBackendSupported()
+        && hgi->GetAPIName() != HgiTokens->OpenGL
+        && hgi->GetCapabilities()->IsSet(HgiDeviceCapabilitiesBitsRayTracing);
+    TF_DEBUG_MSG(
+        MAYAHYDRAPLUGIN_RENDER_SETTINGS_UI,
+        "Render settings UI: Flash lighting tiers up to %d (%s, ray tracing %s).\n",
+        hasRT ? kPathTraced : kSoftShadows,
+        hgi ? hgi->GetAPIName().GetText() : "no device",
+        hasRT ? "available" : "not available");
+    return hasRT ? kPathTraced : kSoftShadows;
+#else
+    return kSoftShadows;
+#endif
 }
 
 void _ApplyRenderSettingDefaultOverrides(HdRenderSettingDescriptorList& descriptors)
@@ -203,6 +234,19 @@ const MtohRendererDescriptionVector& MtohGetRendererDescriptions()
 const MtohRendererSettings& MtohGetRendererSettings()
 {
     return MtohInitializeRenderPlugins().second;
+}
+
+std::optional<int> MtohGetRenderSettingMaxValue(const TfToken& renderer, const TfToken& key)
+{
+    static const TfToken kFlashLightingTier("hdFlash:lightingTier");
+    // Batch sessions have no settings UI, and may have no context to create a device in. A
+    // scene's value must also load unchanged there.
+    if (renderer != MayaHydraRendererTokens->HdFlashRendererPlugin || key != kFlashLightingTier
+        || MGlobal::mayaState() != MGlobal::kInteractive) {
+        return std::nullopt;
+    }
+    static const int maxTier = _DetectFlashMaxLightingTier();
+    return maxTier;
 }
 
 void MtohSetMayaHydraPluginLocation(const std::filesystem::path& mayaHydraLocation)

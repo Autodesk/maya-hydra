@@ -6,8 +6,10 @@
       "label": "Quality and sampling",
       "collapsed": false,
       "settings": [
-        {"key": "hdFlash:lightingTier", "label": "Lighting tier"},
-        {"key": "hdFlash:enableAdaptiveTessellation", "label": "Adaptive subdivision tessellation"}
+        {"key": "hdFlash:lightingTier", "label": "Lighting tier", "options": ["No shadows", "Shadow maps", "Soft shadows", "Ray traced", "Advanced", "Splat GI", "Path traced"]},
+        {"key": "hdFlash:enableAdaptiveTessellation", "label": "Adaptive subdivision tessellation"},
+        {"key": "hdFlash:dlssMode", "label": "DLSS mode", "options": ["off", "dlaa", "quality", "balanced", "performance", "ultraPerformance"]},
+        {"key": "hdFlash:dlssPreset", "label": "DLSS preset", "options": ["default", "J", "K", "L", "M"]}
       ]
     },
     {
@@ -18,10 +20,11 @@
         {"key": "hdFlash:shadowAtlasSize", "label": "Shadow atlas size"},
         {"key": "hdFlash:shadow16BitDepth", "label": "16-bit shadow depth"},
         {"key": "hdFlash:shadowMaxTilesPerFrame", "label": "Shadow tiles per frame"},
-        {"key": "hdFlash:useAreaLightGuides", "label": "Area light guides"},
+        {"key": "hdFlash:clusteredLighting", "label": "Clustered lighting"},
+        {"key": "hdFlash:clusterLightCutoff", "label": "Clustered light cutoff"},
         {"key": "hdFlash:iblLightExtraction", "label": "IBL light extraction"},
         {"key": "hdFlash:iblLightExtractionMaxLights", "label": "IBL extraction max lights"},
-        {"key": "hdFlash:iblLightExtractionDomeCompensation", "label": "IBL extraction dome compensation"},
+        {"key": "hdFlash:iblLightExtractionDomeCompensation", "label": "IBL extraction dome compensation", "options": ["None", "Mask", "Scale"]},
         {"key": "hdFlash:iblExtractedLightsCastShadows", "label": "IBL extracted lights cast shadows"}
       ]
     },
@@ -90,7 +93,7 @@
       "label": "Color",
       "collapsed": false,
       "settings": [
-        {"key": "hdFlash:workingColorSpace", "label": "Working color space"}
+        {"key": "hdFlash:workingColorSpace", "label": "Working color space", "options": ["lin_rec709", "ACEScg"]}
       ]
     },
     {
@@ -139,5 +142,6 @@
       ]
     }
   ],
-  "other": {"id": "other", "label": "Other", "collapsed": true}
+  "other": {"id": "other", "label": "Other", "collapsed": true},
+  "hidden": ["hdFlash:useAreaLightGuides"]
 }

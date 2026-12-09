@@ -31,6 +31,9 @@ struct RenderSettingsUiSetting
 {
     PXR_NS::TfToken key;   ///< Render setting id, or a MayaHydra per-renderer attribute name.
     std::string     label; ///< Empty: use the render delegate's display name.
+    /// Shows the setting as a dropdown. For an integer setting: the labels of the values 0, 1,
+    /// 2... For a token or string setting: the values to choose from. Empty: a field.
+    std::vector<std::string> options;
 };
 
 /// A collapsible group of settings in the option box and the Attribute Editor.
@@ -62,6 +65,11 @@ struct RenderSettingsUiLayout
 /// file that declares a renderer wins. The files are read on the first call; unloading the
 /// plugin drops them, so reloading it reads them again.
 const RenderSettingsUiLayout* MtohGetRenderSettingsUiLayout(const PXR_NS::TfToken& renderer);
+
+/// Returns the dropdown options the layout of \p renderer gives the setting \p key, or nullptr if
+/// it gives none. See RenderSettingsUiSetting::options.
+const std::vector<std::string>*
+MtohGetRenderSettingOptions(const PXR_NS::TfToken& renderer, const PXR_NS::TfToken& key);
 
 } // namespace MAYAHYDRA_NS_DEF
 

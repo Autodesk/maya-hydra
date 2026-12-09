@@ -534,6 +534,64 @@ void _CreateIntAttribute(
         std::move(postCreate));
 }
 
+// An integer setting shown as a dropdown: field i of the enum is the value i. Unlike the token
+// enums above, the value is stored as an int, so the plug and the optionVar hold what the
+// renderer receives.
+void _CreateIntEnumAttribute(
+    MFnDependencyNode&              node,
+    const MString&                  attrName,
+    const std::vector<std::string>& labels,
+    int                             defValue,
+    bool                            useUserOptions)
+{
+    const auto attr = node.attribute(attrName);
+    const bool existed = !attr.isNull();
+    if (existed) {
+        const auto sameFields = [&attr, &labels]() -> bool {
+            MStatus          status;
+            MFnEnumAttribute eAttr(attr, &status);
+            short            minValue = 0;
+            short            maxValue = 0;
+            if (!status || !eAttr.getMin(minValue) || !eAttr.getMax(maxValue) || minValue != 0
+                || maxValue != static_cast<short>(labels.size()) - 1) {
+                return false;
+            }
+            for (short id = 0; id <= maxValue; ++id) {
+                if (eAttr.fieldName(id) != labels[id].c_str()) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (sameFields()) {
+            return;
+        }
+        node.removeAttribute(attr);
+    }
+
+    MFnEnumAttribute eAttr;
+    const auto       obj = eAttr.create(attrName, attrName);
+    short            id = 0;
+    for (const auto& label : labels) {
+        eAttr.addField(label.c_str(), id++);
+    }
+    eAttr.setDefault(static_cast<short>(defValue));
+    node.addAttribute(obj);
+
+    if (existed || !useUserOptions) {
+        return;
+    }
+    // The saved value may be past the last field, e.g. when the fields depend on the machine.
+    bool      valid = false;
+    const int saved = MGlobal::optionVarIntValue(attrName, &valid);
+    if (valid) {
+        auto plug = node.findPlug(attrName, true);
+        if (!plug.isNull()) {
+            plug.setValue(std::clamp(saved, 0, static_cast<int>(labels.size()) - 1));
+        }
+    }
+}
+
 void _CreateFloatAttribute(
     MFnDependencyNode& node,
     const MString&     attrName,
@@ -565,7 +623,13 @@ template <> void _GetFromPlug<float>(const MPlug& plug, float& out) { out = plug
 
 template <> void _GetFromPlug<std::string>(const MPlug& plug, std::string& out)
 {
-    out = plug.asString().asChar();
+    MObject attribute = plug.attribute();
+    if (attribute.hasFn(MFn::kEnumAttribute)) {
+        MFnEnumAttribute enumAttr(attribute);
+        out = enumAttr.fieldName(plug.asShort()).asChar();
+    } else {
+        out = plug.asString().asChar();
+    }
 }
 
 template <> void _GetFromPlug<TfEnum>(const MPlug& plug, TfEnum& out)
@@ -891,7 +955,8 @@ void MtohRenderGlobals::BuildOptionsMenu(
 {
     // Every setting this renderer can show, in the delegate's order, then MayaHydra's own
     // per-renderer attributes. The layout file (see renderSettingsUiConfig.h) only places and
-    // labels them: whether a setting exists is decided here.
+    // labels them, and can turn integer settings into dropdowns: whether a setting exists is
+    // decided here.
     struct UiEntry
     {
         TfToken     key;
@@ -1302,15 +1367,26 @@ MObject MtohRenderGlobals::CreateAttributes(const GlobalParams& params)
                     filter.mayaString(),
                     attr.defaultValue.UncheckedGet<bool>(),
                     userDefaults);
-            } else if (attr.defaultValue.IsHolding<int>()) {
-                _CreateIntAttribute(
-                    node, filter.mayaString(), attr.defaultValue.UncheckedGet<int>(), userDefaults);
-            } else if (attr.defaultValue.IsHolding<unsigned int>()) {
-                _CreateIntAttribute(
-                    node,
-                    filter.mayaString(),
-                    static_cast<int>(attr.defaultValue.UncheckedGet<unsigned int>()),
-                    userDefaults);
+            } else if (
+                attr.defaultValue.IsHolding<int>() || attr.defaultValue.IsHolding<unsigned int>()) {
+                const int defValue = attr.defaultValue.IsHolding<int>()
+                    ? attr.defaultValue.UncheckedGet<int>()
+                    : static_cast<int>(attr.defaultValue.UncheckedGet<unsigned int>());
+                // The layout file can show an integer setting as a dropdown.
+                if (const auto* options = MtohGetRenderSettingOptions(rendererName, attr.key)) {
+                    std::vector<std::string> labels = *options;
+                    if (const auto maxValue = MtohGetRenderSettingMaxValue(rendererName, attr.key)) {
+                        labels.resize(std::clamp<size_t>(*maxValue + 1, 1, labels.size()));
+                    }
+                    _CreateIntEnumAttribute(
+                        node,
+                        filter.mayaString(),
+                        labels,
+                        std::clamp(defValue, 0, static_cast<int>(labels.size()) - 1),
+                        userDefaults);
+                } else {
+                    _CreateIntAttribute(node, filter.mayaString(), defValue, userDefaults);
+                }
             } else if (attr.defaultValue.IsHolding<float>()) {
                 _CreateFloatAttribute(
                     node,
@@ -1333,7 +1409,15 @@ MObject MtohRenderGlobals::CreateAttributes(const GlobalParams& params)
                 // If this attribute type has AllowedTokens set, we treat it as an enum instead, so
                 // that only valid values are available.```
                 bool createdAsEnum = false;
-                if (auto primDef = UsdRenderSettings().GetSchemaClassPrimDefinition()) {
+                if (const auto* options = MtohGetRenderSettingOptions(rendererName, attr.key)) {
+                    _CreateEnumAttribute(
+                        node,
+                        filter.mayaString(),
+                        TfTokenVector(options->begin(), options->end()),
+                        attr.defaultValue.UncheckedGet<TfToken>(),
+                        userDefaults);
+                    createdAsEnum = true;
+                } else if (auto primDef = UsdRenderSettings().GetSchemaClassPrimDefinition()) {
                     VtTokenArray allowedTokens;
 
                     if (primDef->GetPropertyMetadata(
@@ -1358,11 +1442,20 @@ MObject MtohRenderGlobals::CreateAttributes(const GlobalParams& params)
                         userDefaults);
                 }
             } else if (attr.defaultValue.IsHolding<std::string>()) {
-                _CreateStringAttribute(
-                    node,
-                    filter.mayaString(),
-                    attr.defaultValue.UncheckedGet<std::string>(),
-                    userDefaults);
+                if (const auto* options = MtohGetRenderSettingOptions(rendererName, attr.key)) {
+                    _CreateEnumAttribute(
+                        node,
+                        filter.mayaString(),
+                        TfTokenVector(options->begin(), options->end()),
+                        TfToken(attr.defaultValue.UncheckedGet<std::string>()),
+                        userDefaults);
+                } else {
+                    _CreateStringAttribute(
+                        node,
+                        filter.mayaString(),
+                        attr.defaultValue.UncheckedGet<std::string>(),
+                        userDefaults);
+                }
             } else if (attr.defaultValue.IsHolding<SdfAssetPath>()) {
                 _CreateStringAttribute(
                     node,
