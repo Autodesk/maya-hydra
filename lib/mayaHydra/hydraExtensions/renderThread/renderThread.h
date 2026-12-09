@@ -77,11 +77,11 @@ struct RenderThreadRequest
     /// Increases with every request; names the frame in warnings.
     uint64_t frameId{0};
 
-    pxr::TfToken colorAovToken;
-    pxr::TfToken depthAovToken;
+    PXR_NS::TfToken colorAovToken;
+    PXR_NS::TfToken depthAovToken;
 
     /// The render region (left, bottom, width, height) for the composite.
-    pxr::GfVec4i dstRegion{0, 0, 0, 0};
+    PXR_NS::GfVec4i dstRegion{0, 0, 0, 0};
 
     /// Passes to render, in order, as indices into the render override's pass
     /// array. Decided on the main thread, because deciding it means reading
@@ -104,9 +104,9 @@ class MAYAHYDRALIB_API RenderThread
 public:
     struct RenderResult
     {
-        pxr::HgiTextureHandle srcColor;
-        pxr::HgiTextureHandle srcDepth;
-        pxr::Hgi*             srcHgi{nullptr};
+        PXR_NS::HgiTextureHandle srcColor;
+        PXR_NS::HgiTextureHandle srcDepth;
+        PXR_NS::Hgi*             srcHgi{nullptr};
     };
     using RenderCallback = std::function<RenderResult(const RenderThreadRequest&)>;
 
@@ -125,7 +125,7 @@ public:
     /// RenderThreadPresentBridge::Prepare) and must outlive Stop().
     bool Start(RenderCallback renderCallback,
                std::unique_ptr<RenderThreadContext> context = nullptr,
-               pxr::Hgi* hgi = nullptr,
+               PXR_NS::Hgi* hgi = nullptr,
                RenderThreadPresentBridge* presentBridge = nullptr);
 
     /// Drains pending requests and joins the thread. GPU resources must be
@@ -144,7 +144,7 @@ public:
     /// frame, or when the frame has no usable GPU fence and is not shown.
     bool CompositeLatest(
         RenderThreadPresentBridge& presentBridge,
-        pxr::VtValue const&        dstFramebuffer);
+        PXR_NS::VtValue const&        dstFramebuffer);
 
     /// For pick, resize and a change of panel: wait for pending and running
     /// renders to finish, then clear the handoff so no frame produced before
@@ -205,8 +205,8 @@ private:
     /// A render-thread-owned copy of the AOV as it looked when a frame finished.
     struct FrameCopy
     {
-        pxr::HgiTextureHandle color;
-        pxr::HgiTextureHandle depth;
+        PXR_NS::HgiTextureHandle color;
+        PXR_NS::HgiTextureHandle depth;
 
         /// Signalled by the main thread after the blit that READ this pair,
         /// waited on by the render thread before it rewrites the pair: the
@@ -237,8 +237,8 @@ private:
 
     /// A null arena means either no Hgi was supplied or the backend is not GL,
     /// in which case the render runs on whatever arena Hgi defaults to.
-    pxr::Hgi*                      _hgi{nullptr};
-    pxr::HgiGLContextArenaHandle   _contextArena;
+    PXR_NS::Hgi*                      _hgi{nullptr};
+    PXR_NS::HgiGLContextArenaHandle   _contextArena;
     RenderThreadPresentBridge*     _presentBridge{nullptr};
     std::mutex                     _contextMutex;
     std::condition_variable        _contextCv;
