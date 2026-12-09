@@ -19,6 +19,10 @@
 
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/selectionSchema.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/selectionsSchema.h>
 #include <pxr/imaging/hd/tokens.h>
 
@@ -85,7 +89,11 @@ void assertSelected(const SceneIndexInspector& inspector, const FindPrimPredicat
         ASSERT_TRUE(selectionsSchema.IsDefined());
         ASSERT_EQ(selectionsSchema.GetNumElements(), 1u);
         HdSelectionSchema selectionSchema = selectionsSchema.GetElement(0);
+#if HD_API_VERSION >= 115
+        ASSERT_FALSE(selectionSchema.GetGeomSubset());
+#else
         ASSERT_TRUE(selectionSchema.GetFullySelected());
+#endif
     }
 }
 
@@ -124,7 +132,11 @@ void testPicking(const Ufe::Path& clickMarkerUfePath, const Ufe::Path& selectedO
         HdSelectionsSchema selectionsSchema = HdSelectionsSchema::GetFromParent(selectedObjectSceneIndexPrim.dataSource);
         ASSERT_EQ(selectionsSchema.IsDefined(), true);
         ASSERT_EQ(selectionsSchema.GetNumElements(), 1u);
+#if HD_API_VERSION >= 115
+        ASSERT_FALSE(selectionsSchema.GetElement(0).GetGeomSubset());
+#else
         ASSERT_TRUE(selectionsSchema.GetElement(0).GetFullySelected());
+#endif
     }
 }
 #endif

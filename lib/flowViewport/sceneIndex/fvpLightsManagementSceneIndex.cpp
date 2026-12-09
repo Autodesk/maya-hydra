@@ -26,6 +26,10 @@
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/light.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/selectionSchema.h>
 #include <pxr/imaging/hd/selectionsSchema.h>
@@ -154,7 +158,12 @@ bool _IsPrimOrAncestorSelected(const SdfPath& primPath,  const HdSceneIndexPrim&
         if (selectionsSchema.IsDefined()) {
             for (size_t selectionId = 0;
                  selectionId < selectionsSchema.GetNumElements(); ++selectionId) {
-                if (selectionsSchema.GetElement(selectionId).GetFullySelected()
+                if (
+#if HD_API_VERSION >= 115
+                    !selectionsSchema.GetElement(selectionId).GetGeomSubset()
+#else
+                    selectionsSchema.GetElement(selectionId).GetFullySelected()
+#endif
                     && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
                     return true;//Is selected
                 }

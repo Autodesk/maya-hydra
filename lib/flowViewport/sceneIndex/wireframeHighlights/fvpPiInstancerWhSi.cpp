@@ -16,6 +16,10 @@
 #include "fvpPiInstancerWhSi.h"
 
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/instanceIndicesSchema.h>
 #include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
@@ -58,6 +62,7 @@ _GetSelectionHighlightMask(const HdInstancerTopologySchema& originalInstancerTop
     const auto nbSelections = selections.GetNumElements();
     for (size_t snNdx = 0; snNdx < nbSelections; ++snNdx) {
         const auto sn = selections.GetElement(snNdx);
+#if HD_API_VERSION < 115
         // Instancer is expected to be marked "fully selected" even if only
         // certain instances are selected, based on USD's _AddToSelection
         // function in selectionSceneIndexObserver.cpp :
@@ -66,6 +71,12 @@ _GetSelectionHighlightMask(const HdInstancerTopologySchema& originalInstancerTop
         if (!fullySelected || !fullySelected->GetTypedValue(0)) {
             return originalMask;
         }
+#else
+        // Replicating above behavior.
+        if (sn.GetGeomSubset()) {
+            return originalMask;
+        }
+#endif
 
         const auto nestedInstanceIndices = sn.GetNestedInstanceIndices();
         if (!nestedInstanceIndices) {

@@ -18,6 +18,10 @@
 #include <flowViewport/selection/fvpPathMapperRegistry.h>
 
 #include <pxr/imaging/hd/selectionSchema.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/selectionsSchema.h>
 
 #include <ufe/path.h>
@@ -77,9 +81,13 @@ TEST(TestSelection, fullySelectedPaths)
     auto selectionSchema = selectionsSchema.GetElement(0);
 
     // Prim is fully selected.
+#if HD_API_VERSION >= 115
+    ASSERT_FALSE(selectionSchema.GetGeomSubset());
+#else
     auto ds = selectionSchema.GetFullySelected();
     ASSERT_TRUE(ds);
     ASSERT_TRUE(ds->GetTypedValue(0.0f));
+#endif
 
     // Selection scene index says the prim is selected.
     ASSERT_TRUE(snSi->IsFullySelected(sceneIndexPath));
