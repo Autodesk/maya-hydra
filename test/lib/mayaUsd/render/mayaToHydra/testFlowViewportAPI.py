@@ -252,7 +252,7 @@ class TestFlowViewportAPI(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUti
     #Test multiple nodes
     def test_MultipleNodes(self):
         self.setupScene()
-        with PluginLoaded('mayaHydraFlowViewportAPILocator'):
+        with PluginLoaded('mayaHydraFlowViewportAPILocator'), PluginLoaded('mayaHydraCppTests'):
             
             #Create a MhFlowViewportAPILocator node which adds a dataProducerSceneIndex and a Filtering scene index
             flowViewportNodeName1 = cmds.createNode("MhFlowViewportAPILocator", n="nodeShape1")
@@ -340,6 +340,20 @@ class TestFlowViewportAPI(mtohUtils.MayaHydraBaseTestCase): #Subclassing mtohUti
             #Switch back to Hydra
             self.setTestRenderer()
             self.assertSnapshotClose("multipleNodes_VP2AndThenBackToHydra.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT, self.macOSFlashImageVersion())
+
+            # Copy and paste a locator (Ctrl+C, Ctrl+V) (HYDRA-1734).  While the
+            # paste import runs, the pasted node is added to the model with the
+            # original's DAG path, then renamed.  Each locator must keep its own
+            # path mapper, for selection highlighting.  After the last snapshot,
+            # so that the pasted cubes are in no image.
+            cmds.select(flowViewportNodeName1, replace=True)
+            mel.eval('cutCopyPaste "copy"')
+            mel.eval('cutCopyPaste "paste"')
+            cmds.refresh()
+            locatorPaths = cmds.ls(type='MhFlowViewportAPILocator', long=True)
+            self.assertEqual(3, len(locatorPaths))
+            for path in locatorPaths:
+                cmds.mayaHydraCppTest(path, f='TestPathMapperRegistry.hasMapper')
 
     #Test multiple viewports
     def test_MultipleViewports(self):

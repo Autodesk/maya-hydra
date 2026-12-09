@@ -16,6 +16,8 @@ target_sources(${TARGET_NAME}
         mixedUtils.cpp
         mhWireframeColorInterfaceImp.cpp
         mhLeadObjectPathTracker.cpp
+        mhMayaNodePathMapperRegistration.cpp
+        mhMayaNodePathTracker.cpp
         mhSharedGLContext.cpp
         profilingUtils.cpp
         tokens.cpp
@@ -33,6 +35,8 @@ set(HEADERS
     mixedUtils.h
     mhWireframeColorInterfaceImp.h
     mhLeadObjectPathTracker.h
+    mhMayaNodePathMapperRegistration.h
+    mhMayaNodePathTracker.h
     mhSceneModifiedGuard.h
     mhSharedGLContext.h
     profilingUtils.h
@@ -229,4 +233,5 @@ endif()
 # -----------------------------------------------------------------------------
 add_subdirectory(adapters)
 add_subdirectory(pick)
+add_subdirectory(renderThread)
 add_subdirectory(sceneIndex)

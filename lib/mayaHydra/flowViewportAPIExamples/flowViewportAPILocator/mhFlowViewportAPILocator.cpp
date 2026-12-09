@@ -22,12 +22,10 @@
 #include <flowViewport/API/samples/fvpInformationClientExample.h>
 #include <flowViewport/API/samples/fvpDataProducerSceneIndexExample.h>
 #include <flowViewport/API/samples/fvpFilteringSceneIndexClientExample.h>
-#include <flowViewport/selection/fvpPrefixPathMapper.h>
-#include <flowViewport/selection/fvpPathMapperRegistry.h>
-
 //Maya Hydra headers
 #include <mayaHydraLib/mixedUtils.h>
 #include <mayaHydraLib/mayaHydraLibInterface.h>
+#include <mayaHydraLib/mhMayaNodePathMapperRegistration.h>
 #include <mayaHydraLib/pick/mhPickHandler.h>
 #include <mayaHydraLib/pick/mhPickHit.h>
 #include <mayaHydraLib/pick/mhPickHandlerRegistry.h>
@@ -144,8 +142,6 @@ public:
 
     GfVec3d deltaTrans() const;
 
-    Ufe::Path getUfePath() const;
-
     Ufe::Path getCubeUfePath(const std::string& cubeName) const;
     static Ufe::Path getCubeUfePath(
         const MObject&     locatorObj,
@@ -177,9 +173,11 @@ private:
     void setTranslatePlug(const MPlug& cubePlug, double x, double y, double z);
 
     SdfPath _pathPrefix;
-    Ufe::Path _appPath{};
     // Releasing it unregisters our pick handler.
     MayaHydra::PickRegistrationPtr _pickRegistration;
+    // Maps our UFE path to _pathPrefix for selection highlighting, following
+    // renames and reparents.  Releasing it unregisters the path mapper.
+    MayaHydra::MayaNodePathMapperRegistration::Ptr _pathMapperRegistration;
 };
 
 namespace {
@@ -871,13 +869,6 @@ void* MhFlowViewportAPILocator::creator()
     return new MhFlowViewportAPILocator;
 }
 
-Ufe::Path MhFlowViewportAPILocator::getUfePath() const
-{
-    MDagPath dagPath;
-    TF_AXIOM(MDagPath::getAPathTo(thisMObject(), dagPath) == MS::kSuccess);
-    return Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
-}
-
 /* static */
 Ufe::Path MhFlowViewportAPILocator::getCubeUfePath(
     const MObject&     locatorObj,
@@ -936,11 +927,11 @@ void MhFlowViewportAPILocator::addedToModelCb()
     TF_AXIOM(_pickRegistration);
 
     // Register a path mapper to map application UFE paths to scene index paths,
-    // for selection highlighting.
-    _appPath = getUfePath();
-    auto pathMapper = std::make_shared<Fvp::PrefixPathMapper>(
-        _appPath, _pathPrefix);
-    TF_AXIOM(Fvp::PathMapperRegistry::Instance().Register(_appPath, pathMapper));
+    // for selection highlighting.  Our UFE path can change after this call,
+    // e.g. on paste the node is first added with the DAG path of the node it
+    // was copied from, so the registration follows the node.
+    _pathMapperRegistration
+        = std::make_unique<MayaHydra::MayaNodePathMapperRegistration>(obj, _pathPrefix);
 }
 
 void MhFlowViewportAPILocator::removedFromModelCb()
@@ -960,10 +951,8 @@ void MhFlowViewportAPILocator::removedFromModelCb()
     // Unregister our pick handler.
     _pickRegistration.reset();
 
-    // Unregister our path mapper.  Use stored UFE path, as at this point
-    // our locator node is no longer in the Maya scene, so we cannot obtain
-    // an MDagPath for it.
-    TF_AXIOM(Fvp::PathMapperRegistry::Instance().Unregister(_appPath));
+    // Unregister our path mapper.
+    _pathMapperRegistration.reset();
 }
 
 MhFlowViewportAPILocator::TransformedCubes
