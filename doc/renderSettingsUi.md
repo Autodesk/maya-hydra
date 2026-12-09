@@ -33,6 +33,7 @@ the render delegate reports them.
       "collapsed": false,
       "settings": [
         {"key": "maxLights", "label": "Max lights"},
+        {"key": "myRenderer:shadowMode", "label": "Shadow mode", "options": ["Off", "Hard", "Soft"]},
         "domeLightCubemapTargetMemory"
       ]
     }
@@ -50,6 +51,7 @@ the render delegate reports them.
 | `categories[].label` | yes | Group title. Use sentence case. |
 | `categories[].collapsed` | no | Whether the group starts collapsed. Defaults to `false`. |
 | `categories[].settings` | no | Settings in display order. A bare key uses the render delegate's display name as the label. An object can set its own `label`. |
+| `categories[].settings[].options` | no | Shows a dropdown instead of a field. For an integer setting, the entries are labels for the values 0, 1, 2... in order. For a token or string setting, they are the values themselves, shown as written. Ignored for settings of other types. MayaHydra can stop the list at the highest value the machine supports: for Flash's `hdFlash:lightingTier`, the ray-traced tiers only show on Vulkan or Metal with hardware ray tracing. |
 | `other` | no | The group for settings that no category lists, in delegate order. Defaults to `{"id": "other", "label": "Other", "collapsed": false}`. If a category has the same id, the leftovers are appended to it. |
 | `hidden` | no | Keys that are never shown. |
 

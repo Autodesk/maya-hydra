@@ -108,24 +108,37 @@ bool parseCategory(
     }
     for (const JsValue& setting : settings->second.GetJsArray()) {
         if (setting.IsString()) {
-            category.settings.push_back({ TfToken(setting.GetString()), {} });
+            category.settings.push_back({ TfToken(setting.GetString()), {}, {} });
             continue;
         }
         if (setting.IsObject()) {
             const JsObject& s = setting.GetJsObject();
             const auto      key = s.find("key");
             const auto      label = s.find("label");
+            const auto      options = s.find("options");
             if (key != s.end() && key->second.IsString() && !key->second.GetString().empty()
                 && (label == s.end() || label->second.IsString())) {
-                category.settings.push_back(
-                    { TfToken(key->second.GetString()),
-                      label == s.end() ? std::string() : label->second.GetString() });
+                MayaHydra::RenderSettingsUiSetting parsed {
+                    TfToken(key->second.GetString()),
+                    label == s.end() ? std::string() : label->second.GetString(),
+                    {}
+                };
+                if (options != s.end()) {
+                    if (!options->second.IsArrayOf<std::string>()
+                        || options->second.GetJsArray().empty()) {
+                        error = "'options' of setting '" + parsed.key.GetString()
+                            + "' must be a non-empty array of label strings";
+                        return false;
+                    }
+                    parsed.options = options->second.GetArrayOf<std::string>();
+                }
+                category.settings.push_back(std::move(parsed));
                 continue;
             }
         }
         error = "a setting of category '" + category.label
-            + "' must be a key string or an object with a string 'key' and an optional string "
-              "'label'";
+            + "' must be a key string or an object with a string 'key', an optional string "
+              "'label' and an optional array of strings 'options'";
         return false;
     }
     return true;
@@ -299,6 +312,24 @@ const RenderSettingsUiLayout* MtohGetRenderSettingsUiLayout(const TfToken& rende
         return nullptr;
     }
     return &it->second;
+}
+
+const std::vector<std::string>*
+MtohGetRenderSettingOptions(const TfToken& renderer, const TfToken& key)
+{
+    const RenderSettingsUiLayout* layout = MtohGetRenderSettingsUiLayout(renderer);
+    if (!layout) {
+        return nullptr;
+    }
+    // Like the placement, the first category that lists the key wins.
+    for (const auto& category : layout->categories) {
+        for (const auto& setting : category.settings) {
+            if (setting.key == key) {
+                return setting.options.empty() ? nullptr : &setting.options;
+            }
+        }
+    }
+    return nullptr;
 }
 
 } // namespace MAYAHYDRA_NS_DEF
