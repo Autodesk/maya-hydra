@@ -113,7 +113,9 @@ const char* const kCameraParamAttributeNames[] = {
 #endif
 };
 
-// Dirties the camera params; see _cameraAttributeChanged for why the primvars too.
+// Dirties the camera params. dirtyPrimvars() is intentional: cameras are sprims but support
+// extension-attribute primvars (custom Maya attrs translated as constant primvars). The broad
+// primvars locator ensures those are re-pulled alongside the camera schema.
 void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
 {
     MayaHydra::DirtyNotifier notifier(adapter);
@@ -122,7 +124,7 @@ void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
 }
 
 // Dirties what a value change of \p topPlug affects: the camera params, or the primvars for an
-// extension or dynamic attribute.
+// extension or dynamic attribute. An attribute added, removed or renamed dirties the same.
 void _dirtyCameraForValueChange(MayaHydraCameraAdapter* adapter, const MPlug& topPlug)
 {
     if (MayaHydraAdapter::IsParamAttribute(
@@ -168,20 +170,7 @@ void _cameraAttributeChanged(
     if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
     }
-    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    if (MayaHydraAdapter::IsParamAttribute(
-            topPlug,
-            MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
-        // dirtyPrimvars() is intentional: cameras are sprims but support extension-attribute
-        // primvars (custom Maya attrs translated as constant primvars). The broad primvars
-        // locator ensures those are re-pulled alongside the camera schema.
-        _dirtyCameraParams(adapter);
-        return;
-    }
-    if (!adapter->ShouldMarkPrimvarDirtyForAttributeChange(topPlug)) {
-        return;
-    }
-    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+    _dirtyCameraForValueChange(adapter, MayaHydra::GetTopPlug(plug));
 }
 
 TF_DEFINE_PRIVATE_TOKENS(

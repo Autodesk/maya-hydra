@@ -131,7 +131,7 @@ void _dirtyBuiltInLightParams(MayaHydraLightAdapter* adapter)
 }
 
 // Dirties what a value change of \p topPlug affects: the light params, or the primvars for an
-// extension or dynamic attribute.
+// extension or dynamic attribute. An attribute added, removed or renamed dirties the same.
 void _dirtyLightForValueChange(MayaHydraLightAdapter* adapter, const MPlug& topPlug)
 {
     if (_IsLightParamAttribute(topPlug)) {
@@ -211,20 +211,7 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
     if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
     }
-
-    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    if (_IsLightParamAttribute(topPlug)) {
-        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
-            adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
-        } else {
-            _dirtyBuiltInLightParams(adapter);
-        }
-        return;
-    }
-
-    if (adapter->ShouldMarkPrimvarDirtyForAttributeChange(topPlug)) {
-        adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
-    }
+    _dirtyLightForValueChange(adapter, MayaHydra::GetTopPlug(plug));
 }
 
 // MayaHydraLightAdapter is the base class for any light adapter used to handle the translation from
