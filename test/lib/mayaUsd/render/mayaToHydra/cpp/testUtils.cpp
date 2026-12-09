@@ -41,6 +41,10 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 
 #include <maya/MGlobal.h>
 #include <maya/MMatrix.h>
@@ -633,7 +637,11 @@ void ensureSelected(const SceneIndexInspector& inspector, const FindPrimPredicat
         if (selectionsSchema.GetNumElements() > 0u) {
             ASSERT_EQ(selectionsSchema.GetNumElements(), 1u);
             PXR_NS::HdSelectionSchema selectionSchema = selectionsSchema.GetElement(0);
+#if HD_API_VERSION >= 115
+            EXPECT_FALSE(selectionSchema.GetGeomSubset());
+#else
             EXPECT_TRUE(selectionSchema.GetFullySelected());
+#endif
             nbSelectedPrims++;
         }
     }

@@ -17,6 +17,10 @@
 
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/selectionSchema.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/selectionsSchema.h>
 
 #include <maya/M3dView.h>
@@ -39,7 +43,11 @@ bool isPrimSelectedPredicate(const HdSceneIndexBasePtr& sceneIndex, const SdfPat
         return false;
     }
     for (size_t iSelection = 0; iSelection < selectionsSchema.GetNumElements(); iSelection++) {
+#if HD_API_VERSION >= 115
+        if (!selectionsSchema.GetElement(iSelection).GetGeomSubset()) {
+#else
         if (selectionsSchema.GetElement(iSelection).GetFullySelected()) {
+#endif
             return true;
         }
     }

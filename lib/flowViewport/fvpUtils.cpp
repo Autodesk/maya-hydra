@@ -24,6 +24,7 @@
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/selectionSchema.h>
 #include <pxr/imaging/hd/purposeSchema.h>
+#include <pxr/imaging/hd/version.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -45,10 +46,12 @@ void leakSceneIndex(const PXR_NS::HdSceneIndexBaseRefPtr& si) {
 PXR_NS::HdDataSourceBaseHandle createSelectionDataSource(const Fvp::PrimSelection& selection)
 {
     PXR_NS::HdSelectionSchema::Builder selectionBuilder;
+#if HD_API_VERSION < 115
     // Instancers are still expected to be marked "fully selected" even if only certain instances are selected,
     // based on USD's _AddToSelection function in selectionSceneIndexObserver.cpp :
     // https://github.com/PixarAnimationStudios/OpenUSD/blob/f7b8a021ce3d13f91a0211acf8a64a8b780524df/pxr/imaging/hdx/selectionSceneIndexObserver.cpp#L212-L251
     selectionBuilder.SetFullySelected(PXR_NS::HdRetainedTypedSampledDataSource<bool>::New(true));
+#endif
 
     std::vector<PXR_NS::HdDataSourceBaseHandle> instanceIndicesDataSources;
     for (const auto& nestedInstanceIndices : selection.nestedInstanceIndices) {

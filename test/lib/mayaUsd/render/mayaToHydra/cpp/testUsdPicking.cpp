@@ -22,6 +22,10 @@
 
 #include <pxr/imaging/hd/instanceIndicesSchema.h>
 #include <pxr/imaging/hd/selectionSchema.h>
+#include <pxr/imaging/hd/version.h>
+#if HD_API_VERSION >= 115
+#include <pxr/imaging/hd/geomSubsetSchema.h>
+#endif
 #include <pxr/imaging/hd/selectionsSchema.h>
 
 #include <ufe/path.h>
@@ -118,9 +122,13 @@ void pick(const Ufe::Path& selectedPath, const Ufe::Path& markerPath, bool check
         auto selectionSchema = selectionsSchema.GetElement(0);
 
         // Prim is fully selected.
+#if HD_API_VERSION >= 115
+        ASSERT_FALSE(selectionSchema.GetGeomSubset());
+#else
         auto fullySelectedDs = selectionSchema.GetFullySelected();
         ASSERT_TRUE(fullySelectedDs);
         ASSERT_TRUE(fullySelectedDs->GetTypedValue(0.0f));
+#endif
 
         if (checkNestedInstanceIndices) {
             // Prim has a nested instance index selection

@@ -42,6 +42,7 @@
 #include <pxr/imaging/hd/sceneIndexPrimView.h>
 #include <pxr/imaging/hd/selectionsSchema.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/version.h>
 #if PXR_VERSION >= 2505
 #include <pxr/usdImaging/usdImaging/materialBindingSchema.h>
 #include <pxr/usdImaging/usdImaging/materialBindingsSchema.h>
@@ -660,7 +661,13 @@ BaseWhSi::BaseWhSi(
         HdSelectionsSchema selectionsSchema = HdSelectionsSchema::GetFromParent(prim.dataSource);
         if (selectionsSchema.IsDefined()) {
             for (size_t selectionId = 0; selectionId < selectionsSchema.GetNumElements(); selectionId++) {
-                if (selectionsSchema.GetElement(selectionId).GetFullySelected() && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
+                if (
+#if HD_API_VERSION >= 115
+                    !selectionsSchema.GetElement(selectionId).GetGeomSubset()
+#else
+                    selectionsSchema.GetElement(selectionId).GetFullySelected()
+#endif
+                    && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
                     _fullySelectedPaths.emplace(primPath);
                     break;
                 }
@@ -733,7 +740,13 @@ void BaseWhSi::_PrimsAdded(
             HdSelectionsSchema selectionsSchema = HdSelectionsSchema::GetFromParent(prim.dataSource);
             if (selectionsSchema.IsDefined()) {
                 for (size_t selectionId = 0; selectionId < selectionsSchema.GetNumElements(); selectionId++) {
-                    if (selectionsSchema.GetElement(selectionId).GetFullySelected() && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
+                    if (
+#if HD_API_VERSION >= 115
+                        !selectionsSchema.GetElement(selectionId).GetGeomSubset()
+#else
+                        selectionsSchema.GetElement(selectionId).GetFullySelected()
+#endif
+                        && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
                         _fullySelectedPaths.emplace(entry.primPath);
                         break;
                     }
@@ -801,7 +814,13 @@ void BaseWhSi::_PrimsDirtied(
             HdSelectionsSchema selectionsSchema = HdSelectionsSchema::GetFromParent(prim.dataSource);
             if (selectionsSchema.IsDefined()) {
                 for (size_t selectionId = 0; selectionId < selectionsSchema.GetNumElements() && !isFullySelected; selectionId++) {
-                    if (selectionsSchema.GetElement(selectionId).GetFullySelected() && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
+                    if (
+#if HD_API_VERSION >= 115
+                        !selectionsSchema.GetElement(selectionId).GetGeomSubset()
+#else
+                        selectionsSchema.GetElement(selectionId).GetFullySelected()
+#endif
+                        && !selectionsSchema.GetElement(selectionId).GetNestedInstanceIndices()) {
                         isFullySelected = true;
                     }
                 }
