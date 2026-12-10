@@ -39,7 +39,6 @@
 #include <mayaHydraLib/sceneIndex/mayaViewportSceneIndex.h>
 #include <mayaHydraLib/mhWireframeColorInterfaceImp.h>
 #include <mayaHydraLib/mhLeadObjectPathTracker.h>
-#include <mayaHydraLib/sceneIndex/mhCameraShutterResolvingSceneIndex.h>
 #include <mayaHydraLib/sceneIndex/mhDirtySelectionColorsSceneIndex.h>
 #include <mayaHydraLib/sceneIndex/mhGenerativeProceduralResolvingSceneIndex.h>
 #include <mayaHydraLib/pick/mhPickHandlerFwd.h>
@@ -590,8 +589,6 @@ private:
 
     MayaHydraSceneIndexRefPtr _mayaHydraSceneIndex;
     MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr _mayaViewportSceneIndex;
-    // Resolve global shutter vs per-camera shutter.
-    MAYAHYDRA_NS::MhCameraShutterResolvingSceneIndexRefPtr _cameraShutterResolvingSceneIndex;
     // Shared with the other render overrides: the Maya pick handler is unregistered with the
     // last one.
     MAYAHYDRA_NS::PickRegistrationPtr _mayaPickRegistration;

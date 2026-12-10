@@ -33,6 +33,7 @@
 #include <maya/MMaterial.h>
 #include <maya/MSelectionList.h>
 
+#include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/dataSourceTypeDefs.h>
 #include <pxr/imaging/hd/lightSchema.h>
@@ -40,6 +41,7 @@
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/usdImaging/usdImaging/tokens.h>
@@ -102,6 +104,15 @@ bool _AreLightParamsDifferent(const GlfSimpleLight& light1, const GlfSimpleLight
     return (light1.GetPosition() != light2.GetPosition()) // Position (in which we actually store a direction, updated when rotating the view for example)
         || (light1.GetDiffuse() != light2.GetDiffuse())
         || (light1.GetSpecular() != light2.GetSpecular());
+}
+
+const HdDataSourceLocatorSet& shutterLocators()
+{
+    static const HdDataSourceLocatorSet locators {
+        HdDataSourceLocator(HdCameraSchemaTokens->camera, HdCameraSchemaTokens->shutterOpen),
+        HdDataSourceLocator(HdCameraSchemaTokens->camera, HdCameraSchemaTokens->shutterClose)
+    };
+    return locators;
 }
 
 } // namespace
@@ -224,7 +235,70 @@ HdSceneIndexPrim MayaViewportSceneIndex::GetPrim(const SdfPath& primPath) const
         prim.dataSource = dsEditor.Finish();
     }
 
+    if (prim.primType == HdPrimTypeTokens->camera && prim.dataSource
+        && !IsMotionBlurred(primPath)) {
+        // When camera motion blur is disabled, reset to 0.
+        using DoubleDs = HdRetainedTypedSampledDataSource<double>;
+        prim.dataSource = HdOverlayContainerDataSource::New(
+            HdRetainedContainerDataSource::New(
+                HdCameraSchemaTokens->camera,
+                HdRetainedContainerDataSource::New(
+                    HdCameraSchemaTokens->shutterOpen,
+                    DoubleDs::New(0.0),
+                    HdCameraSchemaTokens->shutterClose,
+                    DoubleDs::New(0.0))),
+            prim.dataSource);
+    }
+
     return prim;
+}
+
+bool MayaViewportSceneIndex::IsMotionBlurred(const SdfPath& camera) const
+{
+    for (const auto& [viewport, blurredCamera] : _blurredCameraByViewport) {
+        if (blurredCamera == camera) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MayaViewportSceneIndex::SetMotionBlurredCamera(
+    const std::string& viewport,
+    const SdfPath&     newBlurredCamera)
+{
+    const auto    it = _blurredCameraByViewport.find(viewport);
+    const SdfPath previousBlurredCamera
+        = (it != _blurredCameraByViewport.end()) ? it->second : SdfPath();
+    if (previousBlurredCamera == newBlurredCamera) {
+        // Nothing changed, viewport already blurs the camera.
+        return;
+    }
+    // We need this flag because we want to avoid dirtying the new camera when another viewport
+    // is already blurring it. Need to check before the map update.
+    const bool newWasBlurred = !newBlurredCamera.IsEmpty() && IsMotionBlurred(newBlurredCamera);
+
+    if (newBlurredCamera.IsEmpty()) {
+        _blurredCameraByViewport.erase(it);
+    } else {
+        _blurredCameraByViewport[viewport] = newBlurredCamera;
+    }
+
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    const auto dirty = [&](const SdfPath& cameraPath) {
+        if (_mergingSceneIndex->GetPrim(cameraPath).primType == HdPrimTypeTokens->camera) {
+            dirtied.emplace_back(cameraPath, shutterLocators());
+        }
+    };
+    if (!previousBlurredCamera.IsEmpty() && !IsMotionBlurred(previousBlurredCamera)) {
+        dirty(previousBlurredCamera);
+    }
+    if (!newBlurredCamera.IsEmpty() && !newWasBlurred) {
+        dirty(newBlurredCamera);
+    }
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
 }
 
 SdfPathVector MayaViewportSceneIndex::GetChildPrimPaths(const SdfPath& primPath) const

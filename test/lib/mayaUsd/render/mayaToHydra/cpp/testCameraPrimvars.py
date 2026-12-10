@@ -150,12 +150,20 @@ class TestCameraPrimvars(mtohUtils.MayaHydraBaseTestCase):
             cmds.mayaHydraCppTest(f="CameraPrimvars.ExposureMatchesUsdCamera")
 
 
-    # What: the shutter resolving scene index gives each camera the shutter it is drawn with.
-    # How: run the C++ test on a retained scene index (no Maya scene needed).
-    # Expect: 0 / 0 for a camera that does not blur, else its producer's shutter.
-    def test_shutterResolvingSceneIndexPerCamera(self):
+    # What: MayaViewportSceneIndex gives each camera the shutter it is drawn with.
+    # How: make two Maya cameras, with the test panel looking through persp and motion blur
+    # off, then run the C++ test that sets which camera each of two made-up viewports blurs.
+    # Expect: 0 / 0 for a camera that does not blur, else the global shutter -0.5 / 0.5.
+    def test_shutterPerViewport(self):
+        cmds.file(new=True, force=True)
+        self.setTestRenderer()
+        for index in (1, 2):
+            _, cameraShape = cmds.camera(name="shutterCam%d" % index)
+            cameraShape = cmds.ls(cameraShape, long=True)[0]
+            cmds.optionVar(stringValue=("mhShutterCamera%dShape" % index, cameraShape))
+        cmds.refresh()
         with PluginLoaded('mayaHydraCppTests'):
-            cmds.mayaHydraCppTest(f="CameraPrimvars.ShutterResolvingSceneIndexPerCamera")
+            cmds.mayaHydraCppTest(f="CameraPrimvars.ShutterPerViewport")
 
     def setupMotionBlurPanel(self, cameraShape):
         """Draws the active panel with Flash through cameraShape, for the tests that turn its

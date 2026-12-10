@@ -29,7 +29,9 @@
 #include <maya/MApiNamespace.h>
 #include <ufe/ufe.h>
 
+#include <map>
 #include <set>
+#include <string>
 
 UFE_NS_DEF { class Path; }
 
@@ -137,6 +139,16 @@ public:
         return _disabledLightPrims;
     }
 
+    // Whether any viewport draws this camera with motion blur.
+    MAYAHYDRALIB_API
+    bool IsMotionBlurred(const PXR_NS::SdfPath& camera) const;
+
+    // Check if motion blur is turned on/off for a given viewport.
+    // An empty path means the viewport has no motion blur.
+    MAYAHYDRALIB_API
+    void SetMotionBlurredCamera(
+        const std::string& viewport, const PXR_NS::SdfPath& newBlurredCamera);
+
 protected:
     MayaViewportSceneIndex(PXR_NS::HdSceneIndexBaseRefPtr const& inputSceneIndex, PXR_NS::MayaHydraSceneIndexRefPtr const& mayaDataSceneIndex);
 
@@ -230,6 +242,8 @@ protected:
 
     // Inactive viewport lights, see GetDisabledLightPrims()
     std::set<PXR_NS::SdfPath> _disabledLightPrims;
+
+    std::map<std::string, PXR_NS::SdfPath> _blurredCameraByViewport;
 };
 
 } // namespace MAYAHYDRA_NS_DEF

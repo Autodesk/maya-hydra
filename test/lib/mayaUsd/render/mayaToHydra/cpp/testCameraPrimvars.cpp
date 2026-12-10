@@ -17,13 +17,12 @@
 
 #include <mayaHydraLib/adapters/cameraAdapter.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
-#include <mayaHydraLib/sceneIndex/mhCameraShutterResolvingSceneIndex.h>
+#include <mayaHydraLib/sceneIndex/mayaViewportSceneIndex.h>
 
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
-#include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 
 #include <maya/MGlobal.h>
@@ -546,6 +545,9 @@ const char* kShutterUsdCameraPrimNameOptionVar = "mhShutterUsdCameraPrimName";
 const char* kAuthoredShutterUsdCameraPrimNameOptionVar = "mhAuthoredShutterUsdCameraPrimName";
 // The model panel looking through the test camera, drawn by a renderer that supports motion blur.
 const char* kShutterPanelOptionVar = "mhShutterPanel";
+// The two Maya cameras of the ShutterPerViewport test.
+const char* kShutterCamera1ShapeOptionVar = "mhShutterCamera1Shape";
+const char* kShutterCamera2ShapeOptionVar = "mhShutterCamera2Shape";
 
 void SetPanelMotionBlur(const std::string& panel, bool on)
 {
@@ -590,47 +592,50 @@ HdSceneIndexBaseRefPtr FindTerminalSceneIndexWithCamera(const std::string& primN
 
 } // namespace
 
-// What: the shutter resolving scene index gives each camera the shutter it is drawn with.
-// How: a retained scene index with two cameras whose producers give -0.5 / 0.5 (as a Maya camera
-// with the global shutter) and 0.1 / 0.3 (as a USD camera with an authored shutter), filtered by
-// MhCameraShutterResolvingSceneIndex. Change which camera each of two viewports blurs.
+// What: MayaViewportSceneIndex gives each camera the shutter it is drawn with.
+// How: two Maya cameras, which MayaHydraSceneIndex produces with the global shutter -0.5 / 0.5.
+// The test panel has motion blur off, so the render override blurs neither. Change which camera
+// each of two made-up viewports blurs on the live MayaViewportSceneIndex.
 // Expect: a camera that does not blur reads 0 / 0. A camera that blurs reads its producer's
 // shutter. A camera blurs while any viewport blurs it. Each change dirties exactly the cameras
 // whose shutter changes.
-TEST(CameraPrimvars, ShutterResolvingSceneIndexPerCamera)
+TEST(CameraPrimvars, ShutterPerViewport)
 {
-    using DoubleDs = HdRetainedTypedSampledDataSource<double>;
-    const SdfPath cam1Path("/cam1");
-    const SdfPath cam2Path("/cam2");
+    const SceneIndicesVector& terminalSceneIndices = GetTerminalSceneIndices();
+    ASSERT_FALSE(terminalSceneIndices.empty());
+    MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr viewportSceneIndex;
+    for (const auto& terminalSceneIndex : terminalSceneIndices) {
+        viewportSceneIndex = TfDynamic_cast<MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr>(
+            findSceneIndexInTree(terminalSceneIndex, [](const HdSceneIndexBaseRefPtr& sceneIndex) {
+                return bool(TfDynamic_cast<MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr>(sceneIndex));
+            }));
+        if (viewportSceneIndex) {
+            break;
+        }
+    }
+    ASSERT_TRUE(viewportSceneIndex) << "MayaViewportSceneIndex not found";
 
-    HdRetainedSceneIndexRefPtr input = HdRetainedSceneIndex::New();
-    input->AddPrims({
-        { cam1Path,
-          HdPrimTypeTokens->camera,
-          HdRetainedContainerDataSource::New(
-              HdCameraSchemaTokens->camera,
-              HdRetainedContainerDataSource::New(
-                  HdCameraSchemaTokens->shutterOpen,
-                  DoubleDs::New(-0.5),
-                  HdCameraSchemaTokens->shutterClose,
-                  DoubleDs::New(0.5))) },
-        { cam2Path,
-          HdPrimTypeTokens->camera,
-          HdRetainedContainerDataSource::New(
-              HdCameraSchemaTokens->camera,
-              HdRetainedContainerDataSource::New(
-                  HdCameraSchemaTokens->shutterOpen,
-                  DoubleDs::New(0.1),
-                  HdCameraSchemaTokens->shutterClose,
-                  DoubleDs::New(0.3))) },
-    });
+    // Find the cameras in the terminal scene index. A SceneIndexInspector on
+    // viewportSceneIndex would make its first weak pointer here, the leftover then outlives
+    // the mayaHydraCppTests plugin and crashes the next chain teardown once the plugin is unloaded.
+    const auto findCamera = [&](const char* optionVar, const char* fallback) {
+        SdfPath path;
+        FindTerminalSceneIndexWithCamera(
+            GetShapeNameFromFullPath(GetOptionVarOrDefault(optionVar, fallback)), &path);
+        return path;
+    };
+    const SdfPath cam1Path = findCamera(kShutterCamera1ShapeOptionVar, "shutterCam1Shape");
+    const SdfPath cam2Path = findCamera(kShutterCamera2ShapeOptionVar, "shutterCam2Shape");
+    ASSERT_FALSE(cam1Path.IsEmpty()) << "First camera prim not found";
+    ASSERT_FALSE(cam2Path.IsEmpty()) << "Second camera prim not found";
+    ASSERT_NE(cam1Path, cam2Path);
 
-    MAYAHYDRA_NS::MhCameraShutterResolvingSceneIndexRefPtr resolver
-        = MAYAHYDRA_NS::MhCameraShutterResolvingSceneIndex::New(input);
     const auto readShutter = [&](const SdfPath& path) {
         return GfVec2d(
-            ReadCameraSampledValue<double>(resolver, path, HdCameraSchemaTokens->shutterOpen),
-            ReadCameraSampledValue<double>(resolver, path, HdCameraSchemaTokens->shutterClose));
+            ReadCameraSampledValue<double>(
+                viewportSceneIndex, path, HdCameraSchemaTokens->shutterOpen),
+            ReadCameraSampledValue<double>(
+                viewportSceneIndex, path, HdCameraSchemaTokens->shutterClose));
     };
     const HdDataSourceLocator shutterOpenLocator(
         HdCameraSchemaTokens->camera, HdCameraSchemaTokens->shutterOpen);
@@ -648,25 +653,27 @@ TEST(CameraPrimvars, ShutterResolvingSceneIndexPerCamera)
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(0.0, 0.0));
     EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.0, 0.0));
 
+
     {
-        SceneIndexNotificationsAccumulator accumulator(resolver);
-        resolver->SetViewportCamera("viewA", cam1Path);
-        resolver->SetViewportCamera("viewB", cam2Path);
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", cam1Path);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", cam2Path);
         EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam1Path, cam2Path }));
     }
+
     {
         // Setting the same camera again changes nothing.
-        SceneIndexNotificationsAccumulator accumulator(resolver);
-        resolver->SetViewportCamera("viewA", cam1Path);
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", cam1Path);
         EXPECT_TRUE(dirtiedCameras(accumulator).empty());
     }
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
-    EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.1, 0.3));
+    EXPECT_EQ(readShutter(cam2Path), GfVec2d(-0.5, 0.5));
 
     {
         // viewB switches to the camera viewA blurs: only the camera it leaves changes.
-        SceneIndexNotificationsAccumulator accumulator(resolver);
-        resolver->SetViewportCamera("viewB", cam1Path);
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", cam1Path);
         EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam2Path }));
     }
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
@@ -674,16 +681,16 @@ TEST(CameraPrimvars, ShutterResolvingSceneIndexPerCamera)
 
     {
         // viewA stops blurring, but viewB still blurs the shared camera.
-        SceneIndexNotificationsAccumulator accumulator(resolver);
-        resolver->SetViewportCamera("viewA", SdfPath());
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", SdfPath());
         EXPECT_TRUE(dirtiedCameras(accumulator).empty());
     }
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
 
     {
         // The last viewport stops blurring it.
-        SceneIndexNotificationsAccumulator accumulator(resolver);
-        resolver->SetViewportCamera("viewB", SdfPath());
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", SdfPath());
         EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam1Path }));
     }
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(0.0, 0.0));

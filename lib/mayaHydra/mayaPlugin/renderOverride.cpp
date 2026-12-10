@@ -2646,10 +2646,6 @@ void MtohRenderOverride::_InitHydraResources(
     _mayaViewportSceneIndex = MayaViewportSceneIndex::New(_inputSceneIndexOfFilteringSceneIndicesChain, _mayaHydraSceneIndex);
     _inputSceneIndexOfFilteringSceneIndicesChain = _mayaViewportSceneIndex;
 
-    // Resolve the shutter of cameras once the scenes are merged.
-    _cameraShutterResolvingSceneIndex
-        = MhCameraShutterResolvingSceneIndex::New(_inputSceneIndexOfFilteringSceneIndicesChain);
-    _inputSceneIndexOfFilteringSceneIndicesChain = _cameraShutterResolvingSceneIndex;
 
     _mayaPickRegistration = PickHandlerRegistry::Instance().Register(
         _mayaHydraSceneIndex->GetRprimPath(), MayaViewportSceneIndex::CreatePickHandler());
@@ -2846,7 +2842,6 @@ void MtohRenderOverride::ClearHydraResources(bool fullReset)
         _mayaViewportSceneIndex.Reset();
     }
 
-    _cameraShutterResolvingSceneIndex = nullptr;
     _displayStyleSceneIndex = nullptr;
     _pruneTexturesSceneIndex = nullptr;
     _defaultMaterialSceneIndex = nullptr;
@@ -3060,9 +3055,8 @@ void MtohRenderOverride::_RemovePanel(MString panelName)
     // Panel names can be reused, so drop this panel's display-style memo.
     _oldDisplayStyles.erase(std::string(panelName.asChar()));
     // Its camera no longer blurs for it.
-    if (_cameraShutterResolvingSceneIndex) {
-        _cameraShutterResolvingSceneIndex->SetViewportCamera(
-            std::string(panelName.asChar()), SdfPath());
+    if (_mayaViewportSceneIndex) {
+        _mayaViewportSceneIndex->SetMotionBlurredCamera(std::string(panelName.asChar()), SdfPath());
     }
 
     auto foundPanelCallbacks = _FindPanelCallbacks(panelName);
@@ -4474,12 +4468,11 @@ void MtohRenderOverride::_UpdateMotionBlurredCamera(
     const std::string& panelKey,
     const SdfPath&     cameraPath)
 {
-    if (!_cameraShutterResolvingSceneIndex) {
+    if (!_mayaViewportSceneIndex) {
         return;
     }
     const bool blurred = _rendererDesc.supportsMotionBlur && _PanelIsVisibleWithMotionBlur(MString(panelKey.c_str()));
-    _cameraShutterResolvingSceneIndex->SetViewportCamera(
-        panelKey, blurred ? cameraPath : SdfPath());
+    _mayaViewportSceneIndex->SetMotionBlurredCamera(panelKey, blurred ? cameraPath : SdfPath());
 }
 
 void MtohRenderOverride::_UpdateMotionBlurRequest()
@@ -4489,11 +4482,11 @@ void MtohRenderOverride::_UpdateMotionBlurRequest()
     for (const auto& panelAndCallbacks : _renderPanelCallbacks) {
         if (_PanelIsVisibleWithMotionBlur(panelAndCallbacks.first)) {
             anyPanelHasMotionBlur = true;
-        } else if (_cameraShutterResolvingSceneIndex) {
+        } else if (_mayaViewportSceneIndex) {
             // If the panel is hidden, set shutterOpen/Close to 0. Render delegates decide whether a
             // camera has motion blur based on the shutter values. We want to avoid motion sampling
             // for panels that are not visible.
-            _cameraShutterResolvingSceneIndex->SetViewportCamera(
+            _mayaViewportSceneIndex->SetMotionBlurredCamera(
                 std::string(panelAndCallbacks.first.asChar()), SdfPath());
         }
     }
