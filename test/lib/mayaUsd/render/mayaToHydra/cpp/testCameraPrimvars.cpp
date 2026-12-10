@@ -254,7 +254,88 @@ T ReadCameraSampledValue(
     return v.IsHolding<T>() ? v.UncheckedGet<T>() : T();
 }
 
+// Reads the camera's focal length from the prim's data source at the time of each camera dirty
+// notice, the way an observer that re-reads a prim as soon as it is dirtied does (Flash re-reads
+// cameras and lights in _PrimsDirtied).
+class SynchronousFocalLengthObserver : public HdSceneIndexObserver
+{
+public:
+    SynchronousFocalLengthObserver(HdSceneIndexBaseRefPtr sceneIndex, const SdfPath& primPath)
+        : _sceneIndex(sceneIndex)
+        , _primPath(primPath)
+    {
+        _sceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+    }
+    ~SynchronousFocalLengthObserver() override
+    {
+        _sceneIndex->RemoveObserver(HdSceneIndexObserverPtr(this));
+    }
+
+    const std::vector<float>& GetReads() const { return _reads; }
+
+    void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries&) override { }
+    void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+    void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+    void PrimsDirtied(const HdSceneIndexBase& sender, const DirtiedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            if (entry.primPath != _primPath
+                || !entry.dirtyLocators.Intersects(HdCameraSchema::GetDefaultLocator())) {
+                continue;
+            }
+            const HdSceneIndexPrim prim = sender.GetPrim(_primPath);
+            const HdCameraSchema   schema = HdCameraSchema::GetFromParent(prim.dataSource);
+            if (schema && schema.GetFocalLength()) {
+                _reads.push_back(schema.GetFocalLength()->GetTypedValue(0.0f));
+            }
+        }
+    }
+
+private:
+    HdSceneIndexBaseRefPtr _sceneIndex;
+    const SdfPath          _primPath;
+    std::vector<float>     _reads;
+};
+
 } // namespace
+
+// What: a camera param change must not be announced before the new value can be read
+//       (HYDRA-2778). Maya sends node-dirty before it stores a plug set directly, so dirtying
+//       from node-dirty would make a synchronous reader see the previous value.
+// How: observe the camera prim; setAttr focalLength; compare what the observer read while the
+//      dirty notice was delivered with the value read once the set is complete.
+// Expect: the camera is dirtied at least once, and every synchronous read equals the new value.
+TEST(CameraPrimvars, ParamValueIsReadableWhenDirtied)
+{
+    const std::string cameraShapeFull = GetOptionVarOrDefault(kCameraShapeOptionVar, kCameraShapeFallback);
+    const std::string shapeNamePart = GetShapeNameFromFullPath(cameraShapeFull);
+
+    SdfPath cameraPrimPath;
+    HdSceneIndexBaseRefPtr sceneIndex = FindSceneIndexWithCamera(shapeNamePart, &cameraPrimPath);
+    ASSERT_TRUE(sceneIndex) << "Camera prim not found in scene index";
+    auto mayaSceneIndex = FindMayaHydraSceneIndex(sceneIndex);
+    ASSERT_TRUE(mayaSceneIndex) << "MayaHydraSceneIndex not found in scene index tree";
+
+    // Start from a known value, then flush, so the next set is the only pending change.
+    MGlobal::executeCommand(("setAttr \"" + cameraShapeFull + ".focalLength\" 35").c_str());
+    MGlobal::executeCommand("refresh");
+    const float oldValue = ReadCameraSampledValue<float>(
+        sceneIndex, cameraPrimPath, HdCameraSchemaTokens->focalLength);
+
+    SynchronousFocalLengthObserver observer(mayaSceneIndex, cameraPrimPath);
+    MGlobal::executeCommand(("setAttr \"" + cameraShapeFull + ".focalLength\" 100").c_str());
+    MGlobal::executeCommand("refresh");
+    const float newValue = ReadCameraSampledValue<float>(
+        sceneIndex, cameraPrimPath, HdCameraSchemaTokens->focalLength);
+
+    ASSERT_NE(oldValue, newValue) << "The test needs the focal length to change";
+    ASSERT_FALSE(observer.GetReads().empty()) << "The camera was never dirtied";
+    for (const float read : observer.GetReads()) {
+        EXPECT_FLOAT_EQ(read, newValue)
+            << "The camera was dirtied before the new focal length could be read (read " << read
+            << ", previous value " << oldValue << ")";
+    }
+}
 
 // What: DOF camera attrs published on HdCameraSchema round-trip through scene index.
 // How: read focusDistance/fStop/depthOfField; toggle depthOfField off.

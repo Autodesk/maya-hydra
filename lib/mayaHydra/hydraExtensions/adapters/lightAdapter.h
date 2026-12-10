@@ -106,8 +106,12 @@ public:
     };
 
     MAYAHYDRALIB_API
-    /// Return the current Maya light parameter bundle.
+    /// Return the current Maya light parameter bundle. The bundle is kept until Maya reports a
+    /// change on the light shape: a renderer reads the light parameters one at a time, and each
+    /// read needs the bundle.
     MayaLightParams GetMayaLightParams() const;
+    /// Forget the kept Maya light parameter bundle: the next GetMayaLightParams() reads Maya.
+    void InvalidateMayaLightParams() { _mayaLightParamsValid = false; }
     MAYAHYDRALIB_API
     /// Return the Hydra render tag for this light.
     TfToken GetRenderTag() const override;
@@ -165,6 +169,13 @@ protected:
     GfMatrix4d                          _shadowProjection;
     GfRange3f                           _shadowWorldRange;
     GlfSimpleLight                      _shadowLight;
+
+private:
+    MayaLightParams _ReadMayaLightParams() const;
+
+    // See GetMayaLightParams(). Read and written under MayaHydra::DgAccessLock.
+    mutable MayaLightParams _mayaLightParams;
+    mutable bool            _mayaLightParamsValid = false;
 };
 
 using MayaHydraLightAdapterPtr = std::shared_ptr<MayaHydraLightAdapter>;

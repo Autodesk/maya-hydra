@@ -93,6 +93,11 @@ static const char* const kLightParamAttributeNames[] = {
     "aiColorTemperature", "format", "aiCastVolumetricShadows", "aiVolumeSamples", "aiCastShadows",
     // Read by GetShadowsEnabled for shadowEnable, so toggling either must re-pull params.
     "useDepthMapShadows", "useRayTraceShadows",
+    // Read through MFn*Light methods, so the names don't appear in the adapters' code:
+    // MFnSpotLight::penumbraAngle() (spot cutoff and softness, RenderMan light network) and
+    // MFnNonExtendedLight::shadowRadius(), whose attribute is lightRadius (shadow blur of spot
+    // and directional lights).
+    "penumbraAngle", "lightRadius",
 };
 
 // Shadow-map quality parameters. Not part of the core UsdLux schema, so delegates query
@@ -127,6 +132,21 @@ void _dirtyBuiltInLightParams(MayaHydraLightAdapter* adapter)
         .dirtyCollections();
 }
 
+// Dirties what a value change of \p topPlug affects: the light params, or the primvars for an
+// extension or dynamic attribute. An attribute added, removed or renamed dirties the same.
+void _dirtyLightForValueChange(MayaHydraLightAdapter* adapter, const MPlug& topPlug)
+{
+    if (_IsLightParamAttribute(topPlug)) {
+        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
+            adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
+        } else {
+            _dirtyBuiltInLightParams(adapter);
+        }
+        return;
+    }
+    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+}
+
 void _dirtyTransform(MObject& node, void* clientData)
 {
     TF_UNUSED(node);
@@ -137,25 +157,21 @@ void _dirtyTransform(MObject& node, void* clientData)
     }
 }
 
+// Handles every attribute value change of the light shape, driven or set directly. Dragging an
+// Attribute Editor slider sends node-dirty at every step but attribute-changed only when the
+// mouse is released (HYDRA-2778), and a setAttr sends both, so value changes are only handled
+// here. Resetting an extension attribute to its default is a value change too: it lands here and
+// refreshes the primvars. Maya sends this message before it stores a new value, and a driven
+// plug can be driven by a value that is not stored yet either, so the dirty is always deferred
+// (see MayaHydraSceneIndex::DeferDirtyScope): nothing reads Maya during dirty propagation.
 void _dirtyParamsPlug(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
-    // For non-param attrs, only rely on NodeDirtyPlugCallback when the plug is driven.
-    // Direct setAttr changes are handled by AttributeChangedCallback.
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    if (!topPlug.isConnected()) {
-        return;
-    }
-    if (_IsLightParamAttribute(topPlug)) {
-        if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
-            adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
-        } else {
-            _dirtyBuiltInLightParams(adapter);
-        }
-        return;
-    }
-    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+    adapter->InvalidateMayaLightParams();
+    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
+    const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
+    _dirtyLightForValueChange(adapter, topPlug);
 }
 
 const MString defaultLightSet("defaultLightSet");
@@ -171,6 +187,15 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
     TF_UNUSED(otherPlug);
 
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
+    adapter->InvalidateMayaLightParams();
+    // A setAttr sends this message once the value is stored: send what _dirtyParamsPlug deferred.
+    // When nothing is deferred, an attribute-changed message nested in this set already sent
+    // it, before this value was stored (useDepthMapShadows turns useRayTraceShadows off, see
+    // MayaHydraSceneIndex::FlushDeferredDirty): dirty for this plug now.
+    if ((msg & MNodeMessage::kAttributeSet)
+        && !adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())) {
+        _dirtyLightForValueChange(adapter, MayaHydra::GetTopPlug(plug));
+    }
     if (plug == MayaAttrs::dagNode::visibility) {
         if (adapter->UpdateVisibility()) {
             adapter->RemovePrim();
@@ -183,33 +208,13 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
         return;
     }
 
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    // Driven plug changes are handled by the node-dirty callback.
-    if (topPlug.isConnected()) {
+    // Value changes, including kAttributeSet, are handled by _dirtyParamsPlug. Only the DG
+    // structure changes node-dirty doesn't report are handled here: an attribute added, removed
+    // or renamed (e.g. undo/redo of addAttr on an extension attribute).
+    if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
     }
-
-    // For param attributes, rely on attribute-changed notifications to avoid duplicate
-    // dirtying from NodeDirtyPlugCallback.
-    if (_IsLightParamAttribute(topPlug)) {
-        // Reduce duplicate notifications: value changes and structural attr changes (undo addAttr).
-        if (MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(msg)) {
-            if (MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
-                adapter->MarkPrimvarDirtyForAttributeChange(topPlug);
-            } else {
-                _dirtyBuiltInLightParams(adapter);
-            }
-        }
-        return;
-    }
-
-    if (!MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(msg)) {
-        return;
-    }
-
-    if (adapter->ShouldMarkPrimvarDirtyForAttributeChange(topPlug)) {
-        adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
-    }
+    _dirtyLightForValueChange(adapter, MayaHydra::GetTopPlug(plug));
 }
 
 // MayaHydraLightAdapter is the base class for any light adapter used to handle the translation from
@@ -431,6 +436,23 @@ MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::GetMayaLightParams
 {
     MayaHydra::DgAccessLock dgLock;
 
+    // A renderer asks for the light parameters one at a time (about 20 reads per light for
+    // Flash), and each one needs this bundle: read Maya once per change, not once per parameter.
+    // The bundle is dropped when Maya reports a change on the shape (InvalidateMayaLightParams()
+    // from the shape callbacks). It isn't kept while a dirty is deferred for this light (see
+    // MayaHydraSceneIndex::DeferDirtyScope): Maya may not have stored the new value yet, so a
+    // read before the deferred dirty is sent, for example while an observer handles another
+    // prim's notice, must not be reused once it is sent.
+    if (!_mayaLightParamsValid) {
+        _mayaLightParams = _ReadMayaLightParams();
+        const MayaHydraSceneIndex* sceneIndex = GetMayaHydraSceneIndex();
+        _mayaLightParamsValid = sceneIndex && !sceneIndex->HasDeferredDirty(GetID());
+    }
+    return _mayaLightParams;
+}
+
+MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::_ReadMayaLightParams() const
+{
     MayaLightParams   params;
     MStatus           status;
     MFnDependencyNode lightDepNode(GetNode(), &status);
@@ -947,8 +969,8 @@ void MayaHydraLightAdapter::CreateCallbacks()
     if (status) {
         AddCallback(id);
     }
-    // AttributeChangedCallback fires on value change including reset to default; NodeDirtyPlugCallback
-    // may not. Ensures primvars are removed immediately in scene browser when ai attrs are reset.
+    // Attribute-changed covers what node-dirty doesn't report: visibility handling, the aiAreaLight
+    // translator switch (OnShapeAttributeChanged), and attributes added, removed or renamed.
     id = MNodeMessage::addAttributeChangedCallback(obj, _LightShapeAttributeChanged, this, &status);
     if (status) {
         AddCallback(id);

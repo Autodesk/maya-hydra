@@ -47,6 +47,21 @@ TF_REGISTRY_FUNCTION(TfType) { TfType::Define<MayaHydraAdapter>(); }
 
 namespace {
 
+// Attribute-changed messages about the DG structure: an attribute added, removed or renamed.
+constexpr auto kStructureMessages = static_cast<MNodeMessage::AttributeMessage>(
+    MNodeMessage::kAttributeRemoved | MNodeMessage::kAttributeAdded
+    | MNodeMessage::kAttributeRenamed);
+
+// The structure messages plus a connection made or broken and an array element added or removed.
+constexpr auto kStructureAndConnectionMessages = static_cast<MNodeMessage::AttributeMessage>(
+    kStructureMessages | MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken
+    | MNodeMessage::kAttributeArrayAdded | MNodeMessage::kAttributeArrayRemoved);
+
+// Messages that can change the extension or dynamic attribute primvars: a value set, or the
+// structure messages.
+constexpr auto kExtensionPrimvarMessages = static_cast<MNodeMessage::AttributeMessage>(
+    kStructureMessages | MNodeMessage::kAttributeSet);
+
 // When an extension/dynamic attribute set changes on an rprim, also dirty extComputationPrimvars
 // because the attribute may back a computation input. This is NOT emitted on topology changes
 // (see doc/render_delegate_topology_vs_deformation.md).
@@ -208,7 +223,10 @@ HdPrimvarDescriptorVector MayaHydraAdapter::GetPrimvarDescriptors(HdInterpolatio
             MAYAHYDRA_NS::GetExtensionAndDynamicAttributesFromNode(
                 GetNode(),
                 _extAttrNameToValueMap);
-            _extAttrMapNeedUpdate = false;
+            // A dirty deferred for this prim (see MayaHydraSceneIndex::DeferDirtyScope) means Maya
+            // may not have stored the new value yet: rebuild again after it is sent.
+            _extAttrMapNeedUpdate
+                = _mayaHydraSceneIndex && _mayaHydraSceneIndex->HasDeferredDirty(_id);
         }
         // Use constant interpolation and none role for all primvars
         HdPrimvarDescriptorVector descriptors;
@@ -234,10 +252,14 @@ bool MayaHydraAdapter::IsExtensionOrDynamicAttribute(const MPlug& plug)
 
 bool MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(MNodeMessage::AttributeMessage msg)
 {
-    const MNodeMessage::AttributeMessage mask = static_cast<MNodeMessage::AttributeMessage>(
-        MNodeMessage::kAttributeSet | MNodeMessage::kAttributeRemoved | MNodeMessage::kAttributeAdded
-        | MNodeMessage::kAttributeRenamed);
-    return (msg & mask) != 0;
+    return (msg & kExtensionPrimvarMessages) != 0;
+}
+
+bool MayaHydraAdapter::IsAttributeStructureMessage(
+    MNodeMessage::AttributeMessage msg,
+    bool                           includeConnections)
+{
+    return (msg & (includeConnections ? kStructureAndConnectionMessages : kStructureMessages)) != 0;
 }
 
 // Normalize the plug, filter non extension/dynamic attrs, then mark primvars dirty if allowed.

@@ -188,6 +188,16 @@ public:
     /// changes (kAttributeSet) and DG structure (add/remove/rename).
     static bool AttributeMessageAffectsExtensionPrimvars(MNodeMessage::AttributeMessage msg);
 
+    /// True for attribute-changed messages about the DG structure (attribute added, removed or
+    /// renamed), which node-dirty never reports. Value changes must be handled from node-dirty
+    /// instead: while an Attribute Editor slider is dragged, Maya sends node-dirty at every step
+    /// but attribute-changed only when the mouse is released (HYDRA-2778).
+    /// With \p includeConnections, also true for a connection made or broken and an array
+    /// element added or removed (a material network changes shape with those).
+    static bool IsAttributeStructureMessage(
+        MNodeMessage::AttributeMessage msg,
+        bool                           includeConnections = false);
+
     MAYAHYDRALIB_API
     /// Return the mesh topology for this prim (if applicable).
     virtual HdMeshTopology GetMeshTopology() { return {}; }
