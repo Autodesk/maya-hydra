@@ -13,8 +13,10 @@
 # limitations under the License.
 #
 import maya.cmds as cmds
+import maya.mel as mel
 import fixturesUtils
 import mtohUtils
+import rendererUtils
 from testUtils import PluginLoaded
 
 
@@ -147,6 +149,74 @@ class TestCameraPrimvars(mtohUtils.MayaHydraBaseTestCase):
         with PluginLoaded('mayaHydraCppTests'):
             cmds.mayaHydraCppTest(f="CameraPrimvars.ExposureMatchesUsdCamera")
 
+
+    # What: MayaViewportSceneIndex gives each camera the shutter it is drawn with.
+    # How: make two Maya cameras, with the test panel looking through persp and motion blur
+    # off, then run the C++ test that sets which camera each of two made-up viewports blurs.
+    # Expect: 0 / 0 for a camera that does not blur, else the global shutter -0.5 / 0.5.
+    def test_shutterPerViewport(self):
+        cmds.file(new=True, force=True)
+        self.setTestRenderer()
+        for index in (1, 2):
+            _, cameraShape = cmds.camera(name="shutterCam%d" % index)
+            cameraShape = cmds.ls(cameraShape, long=True)[0]
+            cmds.optionVar(stringValue=("mhShutterCamera%dShape" % index, cameraShape))
+        cmds.refresh()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="CameraPrimvars.ShutterPerViewport")
+
+    def setupMotionBlurPanel(self, cameraShape):
+        """Draws the active panel with Flash through cameraShape, for the tests that turn its
+        motion blur on. Skips when this Maya or this build cannot blur."""
+        flashOverride = rendererUtils.getRendererOverrideName(rendererUtils.TEST_RENDERER_FLASH)
+        supportsProc = flashOverride + "SupportsMotionBlur"
+        if "procedure" not in mel.eval('whatIs "%s"' % supportsProc) \
+                or not mel.eval(supportsProc + "()"):
+            self.skipTest("No renderer with motion blur in this build")
+        editor = cmds.playblast(activeEditor=1)
+        try:
+            cmds.modelEditor(editor, query=True, motionBlur=True)
+        except TypeError:
+            self.skipTest("This Maya has no per-viewport motion blur")
+        mtohUtils.setRenderer(editor, flashOverride)
+        cmds.modelEditor(editor, edit=True, camera=cameraShape, motionBlur=False)
+        cmds.optionVar(stringValue=("mhShutterPanel", editor))
+        cmds.refresh(force=True)
+
+    # What: a Maya camera's shutter is the global shutter while a panel looking through it has
+    # motion blur on, and 0 / 0 otherwise.
+    # How: build the scene, draw the panel with Flash through the camera, then run the C++ test
+    # that turns the panel's motion blur on and off and changes mtohMotionSampleStart/End.
+    # Expect: the camera prim's shutterOpen/shutterClose follow.
+    def test_shutterFollowsPanelMotionBlur(self):
+        self.setupScene()
+        self.setupMotionBlurPanel(cmds.optionVar(query="mhCameraShape"))
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="CameraPrimvars.ShutterFollowsPanelMotionBlur")
+
+    # What: a USD camera doesn't blur unless a panel with motion blur on looks through it, even
+    # if it authors a shutter.
+    # How: add two USD cameras, one with shutter:open/close authored, then run the C++ test that
+    # turns motion blur on in a panel looking through the Maya camera.
+    # Expect: both USD cameras read 0 / 0.
+    def test_usdCamerasNotViewedHaveNoShutter(self):
+        import mayaUsd.ufe
+        import mayaUsd_createStageWithNewLayer
+        from pxr import UsdGeom
+
+        self.setupScene()
+        self.setupMotionBlurPanel(cmds.optionVar(query="mhCameraShape"))
+        stagePath = mayaUsd_createStageWithNewLayer.createStageWithNewLayer()
+        stage = mayaUsd.ufe.getStage(stagePath)
+        UsdGeom.Camera.Define(stage, "/usdShutterCam")
+        authoredCamera = UsdGeom.Camera.Define(stage, "/usdAuthoredShutterCam")
+        authoredCamera.CreateShutterOpenAttr(0.1)
+        authoredCamera.CreateShutterCloseAttr(0.3)
+        cmds.optionVar(stringValue=("mhShutterUsdCameraPrimName", "usdShutterCam"))
+        cmds.optionVar(stringValue=("mhAuthoredShutterUsdCameraPrimName", "usdAuthoredShutterCam"))
+        cmds.refresh()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="CameraPrimvars.UsdCamerasNotViewedHaveNoShutter")
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())

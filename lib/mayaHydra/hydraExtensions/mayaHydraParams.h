@@ -36,12 +36,17 @@ struct MayaHydraParams
     bool  guidePurpose = true;
     int   textureMemoryPerTexture = 4 * 1024 * 1024;
     int   maximumShadowMapResolution = 2048;
-    float motionSampleStart = 0;
-    float motionSampleEnd = 0;
+    // Default shutter values.
+    float motionSampleStart = -0.5f;
+    float motionSampleEnd = 0.5f;
     bool  displaySmoothMeshes = true;
     int   refineLevel = 0;
+    bool motionBlurRequested = false;
 
-    bool motionSamplesEnabled() const { return motionSampleStart != 0 || motionSampleEnd != 0; }
+    bool motionSamplesEnabled() const
+    {
+        return motionBlurRequested && (motionSampleStart != 0 || motionSampleEnd != 0);
+    }
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
