@@ -247,51 +247,6 @@ public:
     /// Return whether the prim emits light (used by light adapters).
     virtual bool Illuminated() const { return false; }
 
-    // ---- Deferred dirtying (HYDRA-2778) ----
-    // Maya sends node-dirty for a plug set directly (setAttr, Attribute Editor slider) BEFORE it
-    // stores the new value, and for a driven plug before the value that drives it is stored
-    // (a set upstream plug; a time change is stored first). Observers may read a prim
-    // synchronously when it is dirtied (Flash re-reads cameras, lights and materials in
-    // _PrimsDirtied), which would publish the old value and make Maya evaluate its graph from
-    // inside the dirty propagation. Inside a DeferDirtyScope, SendDirty keeps the locators until
-    // FlushDeferredDirty(): from the attribute-changed callback that follows a setAttr, or from
-    // MayaHydraSceneIndex::FlushPendingUpdates() before the next viewport render (Attribute
-    // Editor drag steps send no attribute-changed until the mouse is released).
-
-    /// While alive, SendDirty() on \p adapter defers instead of sending.
-    class DeferDirtyScope
-    {
-    public:
-        explicit DeferDirtyScope(MayaHydraAdapter& adapter)
-            : _adapter(adapter)
-            , _previous(adapter._deferDirty)
-        {
-            _adapter._deferDirty = true;
-        }
-        ~DeferDirtyScope() { _adapter._deferDirty = _previous; }
-        DeferDirtyScope(const DeferDirtyScope&) = delete;
-        DeferDirtyScope& operator=(const DeferDirtyScope&) = delete;
-
-    private:
-        MayaHydraAdapter& _adapter;
-        const bool        _previous;
-    };
-
-    /// Sends the locators accumulated in \p notifier now, or keeps them for
-    /// FlushDeferredDirty() inside a DeferDirtyScope.
-    MAYAHYDRALIB_API
-    void SendDirty(Fvp::DirtyNotifier& notifier);
-
-    /// Sends the locators kept by SendDirty() inside a DeferDirtyScope, if any.
-    /// Returns false when nothing was kept. An attribute-changed callback then has to dirty for
-    /// its plug itself: when Maya sets a second attribute from inside a set (a spot light's
-    /// useDepthMapShadows turns useRayTraceShadows off), the inner attribute-changed message
-    /// comes first and sends what both node-dirty messages kept, before the outer value is
-    /// stored. The outer message must dirty again, or a reader that reads a prim as soon as it
-    /// is dirtied keeps the value from before the outer set.
-    MAYAHYDRALIB_API
-    bool FlushDeferredDirty();
-
 protected:
     /// Skip Hydra dirty notifications during file read, scene-index teardown, or when the
     /// render delegate is unavailable.
@@ -311,12 +266,6 @@ protected:
     // fills the cache.
     mutable bool _isRprimResolved { false };
     mutable bool _isRprimValue    { false };
-
-private:
-    // Deferred dirtying state, see DeferDirtyScope.
-    bool                   _deferDirty { false };
-    HdDataSourceLocatorSet _deferredDirtyLocators;
-    bool                   _deferredExtAttrMapUpdate { false };
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

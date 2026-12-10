@@ -125,9 +125,11 @@ void _dirtyBuiltInLightParams(MayaHydraLightAdapter* adapter)
     // locator ensures those are re-pulled alongside the light schema.
     // dirtyVisibility() and dirtyCollections() match HdDirtyBitsTranslator::SprimDirtyBitsToLocatorSet
     // for HdLight::DirtyParams.
-    MayaHydra::DirtyNotifier notifier(adapter);
-    notifier.dirtyLightParams().dirtyPrimvars().dirtyVisibility().dirtyCollections();
-    adapter->SendDirty(notifier);
+    MayaHydra::DirtyNotifier(adapter)
+        .dirtyLightParams()
+        .dirtyPrimvars()
+        .dirtyVisibility()
+        .dirtyCollections();
 }
 
 // Dirties what a value change of \p topPlug affects: the light params, or the primvars for an
@@ -161,14 +163,14 @@ void _dirtyTransform(MObject& node, void* clientData)
 // here. Resetting an extension attribute to its default is a value change too: it lands here and
 // refreshes the primvars. Maya sends this message before it stores a new value, and a driven
 // plug can be driven by a value that is not stored yet either, so the dirty is always deferred
-// (see MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
+// (see MayaHydraSceneIndex::DeferDirtyScope): nothing reads Maya during dirty propagation.
 void _dirtyParamsPlug(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraLightAdapter*>(clientData);
     adapter->InvalidateMayaLightParams();
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
+    const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
     _dirtyLightForValueChange(adapter, topPlug);
 }
 
@@ -189,8 +191,9 @@ void MayaHydraLightAdapter::_LightShapeAttributeChanged(
     // A setAttr sends this message once the value is stored: send what _dirtyParamsPlug deferred.
     // When nothing is deferred, an attribute-changed message nested in this set already sent
     // it, before this value was stored (useDepthMapShadows turns useRayTraceShadows off, see
-    // MayaHydraAdapter::FlushDeferredDirty): dirty for this plug now.
-    if ((msg & MNodeMessage::kAttributeSet) && !adapter->FlushDeferredDirty()) {
+    // MayaHydraSceneIndex::FlushDeferredDirty): dirty for this plug now.
+    if ((msg & MNodeMessage::kAttributeSet)
+        && !adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())) {
         _dirtyLightForValueChange(adapter, MayaHydra::GetTopPlug(plug));
     }
     if (plug == MayaAttrs::dagNode::visibility) {

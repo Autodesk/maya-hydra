@@ -118,9 +118,7 @@ const char* const kCameraParamAttributeNames[] = {
 // primvars locator ensures those are re-pulled alongside the camera schema.
 void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
 {
-    MayaHydra::DirtyNotifier notifier(adapter);
-    notifier.dirtyCameraParams().dirtyPrimvars();
-    adapter->SendDirty(notifier);
+    MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
 }
 
 // Dirties what a value change of \p topPlug affects: the camera params, or the primvars for an
@@ -141,19 +139,20 @@ void _dirtyCameraForValueChange(MayaHydraCameraAdapter* adapter, const MPlug& to
 // (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. Maya sends
 // this message before it stores a new value, and a driven plug can be driven by a value that is
 // not stored yet either, so the dirty is always deferred (see
-// MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
+// MayaHydraSceneIndex::DeferDirtyScope): nothing reads Maya during dirty propagation.
 void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
     const MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
+    const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
     _dirtyCameraForValueChange(adapter, topPlug);
 }
 
 // A setAttr sends this message once the value is stored: send what _cameraPlugDirty deferred.
 // When nothing is deferred, an attribute-changed message nested in this set already sent it,
-// before this value was stored (see MayaHydraAdapter::FlushDeferredDirty): dirty for this plug now.
+// before this value was stored (see MayaHydraSceneIndex::FlushDeferredDirty): dirty for this plug
+// now.
 // Otherwise only handles the DG structure changes node-dirty doesn't report: an attribute added,
 // removed or renamed (e.g. undo/redo of addAttr on an extension attribute such as aiUScale).
 void _cameraAttributeChanged(
@@ -164,7 +163,8 @@ void _cameraAttributeChanged(
 {
     TF_UNUSED(otherPlug);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if ((msg & MNodeMessage::kAttributeSet) && !adapter->FlushDeferredDirty()) {
+    if ((msg & MNodeMessage::kAttributeSet)
+        && !adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())) {
         _dirtyCameraForValueChange(adapter, MayaHydra::GetTopPlug(plug));
     }
     if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {

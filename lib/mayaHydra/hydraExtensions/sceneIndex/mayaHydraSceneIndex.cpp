@@ -1281,37 +1281,75 @@ MayaHydraSceneIndex::LightDagPathMap MayaHydraSceneIndex::GetGlobalLightPaths() 
 
 void MayaHydraSceneIndex::DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
 {
+    if (_deferDirtyDepth > 0) {
+        if (_isTearingDown) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        for (const auto& entry : entries) {
+            _deferredDirtyLocators[entry.primPath].insert(entry.dirtyLocators);
+        }
+        return;
+    }
+    _SendDirtyPrims(entries);
+}
+
+void MayaHydraSceneIndex::_SendDirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+{
     // Before the notice: observers may read the dirtied prims while they handle it.
     _dirtyNoticeCount.fetch_add(1, std::memory_order_relaxed);
     HdRetainedSceneIndex::DirtyPrims(entries);
 }
 
+bool MayaHydraSceneIndex::HasDeferredDirty(const SdfPath& id) const
+{
+    const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+    return _deferredDirtyLocators.find(id) != _deferredDirtyLocators.end();
+}
+
+bool MayaHydraSceneIndex::FlushDeferredDirty(const SdfPath& id)
+{
+    // Remove the entry before sending: observers may read the prim while they handle the notice.
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    {
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        const auto                        it = _deferredDirtyLocators.find(id);
+        if (it == _deferredDirtyLocators.end()) {
+            return false;
+        }
+        entries.emplace_back(id, std::move(it->second));
+        _deferredDirtyLocators.erase(it);
+    }
+    if (!_isTearingDown) {
+        _SendDirtyPrims(entries);
+    }
+    return true;
+}
+
 void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
 {
-    if (_isTearingDown || _adaptersWithDeferredDirty.empty()) {
+    if (_isTearingDown) {
         return;
     }
-    MH_PROFILE_FUNCTION();
 
     // Value changes deferred from node-dirty (Attribute Editor drag steps, driven plugs, time
     // changes): the values are in Maya by now, so the dirties can go out before Hydra syncs.
-    std::unordered_set<SdfPath, SdfPath::Hash> ids;
-    ids.swap(_adaptersWithDeferredDirty);
-
-    // Send them as one DirtyPrims notice rather than one per adapter: each notice goes through
-    // the whole scene index chain.
-    const Fvp::DirtyNotifier::DirtyBatchGuard dirtyBatchGuard(*this);
-    for (const auto& id : ids) {
-        _GetValue<MayaHydraAdapter, bool>(
-            id,
-            [](MayaHydraAdapter* a) {
-                a->FlushDeferredDirty();
-                return true;
-            },
-            _cameraAdapters,
-            _lightAdapters,
-            _materialAdapters);
+    // Send them as one notice rather than one per prim: each notice goes through the whole scene
+    // index chain.
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    {
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        if (_deferredDirtyLocators.empty()) {
+            return;
+        }
+        entries.reserve(_deferredDirtyLocators.size());
+        for (auto& [id, locators] : _deferredDirtyLocators) {
+            entries.emplace_back(id, std::move(locators));
+        }
+        _deferredDirtyLocators.clear();
     }
+    MH_PROFILE_FUNCTION();
+    _SendDirtyPrims(entries);
 }
 
 void MayaHydraSceneIndex::FlushPendingUpdates()
@@ -1698,16 +1736,6 @@ void MayaHydraSceneIndex::RemoveAdapter(const SdfPath& id)
             _customAdapters)) {
         TF_WARN("MayaHydraSceneIndex::RemoveAdapter(%s) -- Adapter does not exists", id.GetText());
     }
-}
-
-void MayaHydraSceneIndex::AddAdapterWithDeferredDirty(const SdfPath& id)
-{
-    if (_isTearingDown) {
-        return;
-    }
-    // A set: many animated cameras, lights and materials can be dirtied each frame, and a script can set
-    // values many times between two renders, so a lookup must not depend on their number.
-    _adaptersWithDeferredDirty.insert(id);
 }
 
 void MayaHydraSceneIndex::RecreateAdapterOnIdle(const SdfPath& id, const MObject& obj)

@@ -374,8 +374,9 @@ private:
         // Connections and attributes added, removed or renamed still dirty below. So does a
         // value set with nothing deferred: an attribute-changed message nested in this set
         // already sent it, before this value was stored (see
-        // MayaHydraAdapter::FlushDeferredDirty).
-        if ((msg & MNodeMessage::kAttributeSet) && adapter->FlushDeferredDirty()
+        // MayaHydraSceneIndex::FlushDeferredDirty).
+        if ((msg & MNodeMessage::kAttributeSet)
+            && adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())
             && !MayaHydraAdapter::IsAttributeStructureMessage(msg, true)) {
             return;
         }
@@ -390,7 +391,7 @@ private:
     // the drag. Upstream changes (e.g. a texture node feeding baseColor) also land here.
     // Maya sends this message before it stores a new value, and a driven input can be driven by
     // a value that is not stored yet either, so the dirty is always deferred (HYDRA-2778, see
-    // MayaHydraAdapter::DeferDirtyScope): nothing reads Maya during dirty propagation.
+    // MayaHydraSceneIndex::DeferDirtyScope): nothing reads Maya during dirty propagation.
     static void _ShaderPlugDirtyCallback(MObject& node, MPlug& plug, void* clientData)
     {
         TF_UNUSED(node);
@@ -398,7 +399,7 @@ private:
         if (MayaHydraAdapter::ShouldSkipHydraUpdates(adapter->GetMayaHydraSceneIndex())) {
             return;
         }
-        const MayaHydraAdapter::DeferDirtyScope deferScope(*adapter);
+        const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
         const MPlug topPlug = MayaHydra::GetTopPlug(plug);
         // Dirty propagation also reaches the shader outputs (e.g. outColor); one input change
         // must dirty once.
@@ -415,11 +416,7 @@ private:
 
     void _DirtySurfaceShaderMaterial()
     {
-        {
-            MayaHydra::DirtyNotifier notifier(this);
-            notifier.dirtyMaterial();
-            SendDirty(notifier);
-        }
+        MayaHydra::DirtyNotifier(this).dirtyMaterial();
         if (GetMayaHydraSceneIndex()->IsHdSt()) {
             GetMayaHydraSceneIndex()->MaterialTagChanged(GetID());
         }

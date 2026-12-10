@@ -223,7 +223,10 @@ HdPrimvarDescriptorVector MayaHydraAdapter::GetPrimvarDescriptors(HdInterpolatio
             MAYAHYDRA_NS::GetExtensionAndDynamicAttributesFromNode(
                 GetNode(),
                 _extAttrNameToValueMap);
-            _extAttrMapNeedUpdate = false;
+            // A dirty deferred for this prim (see MayaHydraSceneIndex::DeferDirtyScope) means Maya
+            // may not have stored the new value yet: rebuild again after it is sent.
+            _extAttrMapNeedUpdate
+                = _mayaHydraSceneIndex && _mayaHydraSceneIndex->HasDeferredDirty(_id);
         }
         // Use constant interpolation and none role for all primvars
         HdPrimvarDescriptorVector descriptors;
@@ -304,7 +307,6 @@ void MayaHydraAdapter::MarkPrimvarDirtyForAttributeChange(const MPlug& plug)
         notifier.dirtyPrimvars();
         _maybeDirtyExtComputationPrimvars(*this, notifier);
         AddExtraDirtyForPrimvarAttributeChange(notifier, plug);
-        SendDirty(notifier);
         return;
     }
     MFnAttribute fnAttr(attrObj);
@@ -318,44 +320,7 @@ void MayaHydraAdapter::MarkPrimvarDirtyForAttributeChange(const MPlug& plug)
         notifier.dirtyPrimvars();
         _maybeDirtyExtComputationPrimvars(*this, notifier);
         AddExtraDirtyForPrimvarAttributeChange(notifier, plug);
-        SendDirty(notifier);
     }
-}
-
-void MayaHydraAdapter::SendDirty(Fvp::DirtyNotifier& notifier)
-{
-    if (!_deferDirty) {
-        notifier.flush();
-        return;
-    }
-    if (notifier.IsEmpty()) {
-        return;
-    }
-    if (_deferredDirtyLocators.IsEmpty()) {
-        _mayaHydraSceneIndex->AddAdapterWithDeferredDirty(_id);
-    }
-    _deferredDirtyLocators.insert(notifier.takeLocators());
-    // A read before the flush would rebuild the extension attribute map from the old value and
-    // clear the flag: set it again when the dirty is sent.
-    _deferredExtAttrMapUpdate = _deferredExtAttrMapUpdate || _extAttrMapNeedUpdate;
-}
-
-bool MayaHydraAdapter::FlushDeferredDirty()
-{
-    if (_deferredDirtyLocators.IsEmpty()) {
-        return false;
-    }
-    if (_deferredExtAttrMapUpdate) {
-        _extAttrMapNeedUpdate = true;
-        _deferredExtAttrMapUpdate = false;
-    }
-    HdDataSourceLocatorSet locators;
-    std::swap(locators, _deferredDirtyLocators);
-    if (ShouldSkipHydraUpdates(_mayaHydraSceneIndex)) {
-        return true;
-    }
-    MayaHydra::DirtyNotifier(this).dirtyLocators(locators);
-    return true;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

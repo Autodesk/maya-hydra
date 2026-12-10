@@ -46,6 +46,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -162,16 +163,54 @@ public:
     // Call this method to ensure the Hydra scene is fully up-to-date with the Maya scene.
     void FlushPendingUpdates();
 
-    /// Records that the camera, light or material adapter \p id holds deferred dirty locators (see
-    /// MayaHydraAdapter::DeferDirtyScope); FlushDeferredAdapterDirties() sends them.
-    void AddAdapterWithDeferredDirty(const SdfPath& id);
+    // ---- Deferred dirtying (HYDRA-2778) ----
+    // Maya sends node-dirty for a plug set directly (setAttr, Attribute Editor slider) BEFORE it
+    // stores the new value, and for a driven plug before the value that drives it is stored
+    // (a set upstream plug; a time change is stored first). Observers may read a prim
+    // synchronously when it is dirtied (Flash re-reads cameras, lights and materials in
+    // _PrimsDirtied), which would publish the old value and make Maya evaluate its graph from
+    // inside the dirty propagation. Inside a DeferDirtyScope, DirtyPrims() keeps the dirtied
+    // locators per prim until FlushDeferredDirty(): from the attribute-changed callback that
+    // follows a setAttr, or from FlushDeferredAdapterDirties() before the next render (Attribute
+    // Editor drag steps send no attribute-changed until the mouse is released).
 
-    /// Sends the dirty locators that camera, light and material adapters deferred. Called by
-    /// FlushPendingUpdates() before a viewport render and by the batch renderer before each
-    /// frame: nothing else sends them for the node-dirty of a keyed or driven plug.
+    /// While alive, DirtyPrims() keeps the dirtied locators instead of sending them.
+    class DeferDirtyScope
+    {
+    public:
+        explicit DeferDirtyScope(MayaHydraSceneIndex& sceneIndex)
+            : _sceneIndex(sceneIndex)
+        {
+            ++_sceneIndex._deferDirtyDepth;
+        }
+        ~DeferDirtyScope() { --_sceneIndex._deferDirtyDepth; }
+        DeferDirtyScope(const DeferDirtyScope&) = delete;
+        DeferDirtyScope& operator=(const DeferDirtyScope&) = delete;
+
+    private:
+        MayaHydraSceneIndex& _sceneIndex;
+    };
+
+    /// Sends the locators deferred for prim \p id, if any. Returns false when nothing was
+    /// deferred. An attribute-changed callback then has to dirty for its plug itself: when Maya
+    /// sets a second attribute from inside a set (a spot light's useDepthMapShadows turns
+    /// useRayTraceShadows off), the inner attribute-changed message comes first and sends what
+    /// both node-dirty messages deferred, before the outer value is stored. The outer message
+    /// must dirty again, or a reader that reads a prim as soon as it is dirtied keeps the value
+    /// from before the outer set.
+    bool FlushDeferredDirty(const SdfPath& id);
+
+    /// Whether locators are deferred for prim \p id and not sent yet. Safe to call from the
+    /// threads Hydra reads prims on.
+    bool HasDeferredDirty(const SdfPath& id) const;
+
+    /// Sends all the deferred locators in one notice. Called by FlushPendingUpdates() before a
+    /// viewport render and by the batch renderer before each frame: nothing else sends them for
+    /// the node-dirty of a keyed or driven plug.
     void FlushDeferredAdapterDirties();
 
-    /// Counts the dirty notices sent by this scene index, see GetDirtyNoticeCount().
+    /// Keeps the locators inside a DeferDirtyScope, otherwise sends them and counts the notice,
+    /// see GetDirtyNoticeCount().
     void DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries) override;
 
     /// Number of dirty notices sent so far. An adapter that keeps values read from Maya compares
@@ -490,8 +529,16 @@ private:
     std::vector<std::pair<MObject, CameraAdapterCreator>> _camerasToAdd;
     std::vector<MObject>                                  _customNodesToAdd;
     std::vector<SdfPath>                                  _materialTagsChanged;
-    // Camera, light and material adapters with deferred dirty locators, sent by FlushPendingUpdates().
-    std::unordered_set<SdfPath, SdfPath::Hash>            _adaptersWithDeferredDirty;
+    // Deferred dirtying state, see DeferDirtyScope. A map: many animated cameras, lights and
+    // materials can be dirtied each frame, and a script can set values many times between two
+    // renders, so a lookup must not depend on their number.
+    // The map is guarded by the mutex: HasDeferredDirty() is called while Hydra reads prims, on
+    // other threads than the Maya callbacks that fill it.
+    int                _deferDirtyDepth { 0 };
+    mutable std::mutex _deferredDirtyMutex;
+    std::unordered_map<SdfPath, HdDataSourceLocatorSet, SdfPath::Hash> _deferredDirtyLocators;
+    // Sends \p entries now and counts the notice, see GetDirtyNoticeCount().
+    void _SendDirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries);
     // See GetDirtyNoticeCount().
     std::atomic<uint64_t>                                 _dirtyNoticeCount { 0 };
 
