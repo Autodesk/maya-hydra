@@ -1291,13 +1291,6 @@ void MayaHydraSceneIndex::DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntr
         }
         return;
     }
-    _SendDirtyPrims(entries);
-}
-
-void MayaHydraSceneIndex::_SendDirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
-{
-    // Before the notice: observers may read the dirtied prims while they handle it.
-    _dirtyNoticeCount.fetch_add(1, std::memory_order_relaxed);
     HdRetainedSceneIndex::DirtyPrims(entries);
 }
 
@@ -1321,7 +1314,7 @@ bool MayaHydraSceneIndex::FlushDeferredDirty(const SdfPath& id)
         _deferredDirtyLocators.erase(it);
     }
     if (!_isTearingDown) {
-        _SendDirtyPrims(entries);
+        HdRetainedSceneIndex::DirtyPrims(entries);
     }
     return true;
 }
@@ -1349,7 +1342,7 @@ void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
         _deferredDirtyLocators.clear();
     }
     MH_PROFILE_FUNCTION();
-    _SendDirtyPrims(entries);
+    HdRetainedSceneIndex::DirtyPrims(entries);
 }
 
 void MayaHydraSceneIndex::FlushPendingUpdates()

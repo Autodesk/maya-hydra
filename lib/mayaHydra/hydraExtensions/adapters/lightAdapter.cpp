@@ -439,15 +439,14 @@ MayaHydraLightAdapter::MayaLightParams MayaHydraLightAdapter::GetMayaLightParams
     // A renderer asks for the light parameters one at a time (about 20 reads per light for
     // Flash), and each one needs this bundle: read Maya once per change, not once per parameter.
     // The bundle is dropped when Maya reports a change on the shape (InvalidateMayaLightParams()
-    // from the shape callbacks) and when the scene index has sent a dirty notice since the read:
-    // a read made between a node-dirty message and the time Maya stores the value holds the old
-    // value, and the notice that follows is what tells observers to read again.
-    const MayaHydraSceneIndex* sceneIndex = GetMayaHydraSceneIndex();
-    const uint64_t             noticeCount = sceneIndex ? sceneIndex->GetDirtyNoticeCount() : 0;
-    if (!sceneIndex || !_mayaLightParamsValid || _mayaLightParamsNoticeCount != noticeCount) {
+    // from the shape callbacks). It isn't kept while a dirty is deferred for this light (see
+    // MayaHydraSceneIndex::DeferDirtyScope): Maya may not have stored the new value yet, so a
+    // read before the deferred dirty is sent, for example while an observer handles another
+    // prim's notice, must not be reused once it is sent.
+    if (!_mayaLightParamsValid) {
         _mayaLightParams = _ReadMayaLightParams();
-        _mayaLightParamsNoticeCount = noticeCount;
-        _mayaLightParamsValid = (sceneIndex != nullptr);
+        const MayaHydraSceneIndex* sceneIndex = GetMayaHydraSceneIndex();
+        _mayaLightParamsValid = sceneIndex && !sceneIndex->HasDeferredDirty(GetID());
     }
     return _mayaLightParams;
 }

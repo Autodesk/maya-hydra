@@ -44,8 +44,6 @@
 #include <flowViewport/selection/fvpPathMapperFwd.h>
 #include <flowViewport/selection/fvpSelectionTypes.h>
 
-#include <atomic>
-#include <cstdint>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -209,14 +207,8 @@ public:
     /// the node-dirty of a keyed or driven plug.
     void FlushDeferredAdapterDirties();
 
-    /// Keeps the locators inside a DeferDirtyScope, otherwise sends them and counts the notice,
-    /// see GetDirtyNoticeCount().
+    /// Keeps the locators inside a DeferDirtyScope, otherwise sends them.
     void DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries) override;
-
-    /// Number of dirty notices sent so far. An adapter that keeps values read from Maya compares
-    /// it with the count at the time of the read: a dirty notice tells observers to read again,
-    /// so anything kept from before the notice must be read from Maya again.
-    uint64_t GetDirtyNoticeCount() const { return _dirtyNoticeCount.load(std::memory_order_relaxed); }
 
     void                   SetParams(const MayaHydraParams& params);
     const MayaHydraParams& GetParams() const { return _params; }
@@ -537,10 +529,6 @@ private:
     int                _deferDirtyDepth { 0 };
     mutable std::mutex _deferredDirtyMutex;
     std::unordered_map<SdfPath, HdDataSourceLocatorSet, SdfPath::Hash> _deferredDirtyLocators;
-    // Sends \p entries now and counts the notice, see GetDirtyNoticeCount().
-    void _SendDirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries);
-    // See GetDirtyNoticeCount().
-    std::atomic<uint64_t>                                 _dirtyNoticeCount { 0 };
 
     static SdfPath _fallbackMaterial;
 

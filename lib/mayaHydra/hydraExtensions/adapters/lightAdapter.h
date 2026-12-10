@@ -30,7 +30,6 @@
 #include <maya/MNodeMessage.h>
 #include <maya/MPlug.h>
 
-#include <cstdint>
 #include <string>
 #include <unordered_set>
 
@@ -108,8 +107,8 @@ public:
 
     MAYAHYDRALIB_API
     /// Return the current Maya light parameter bundle. The bundle is kept until Maya reports a
-    /// change on the light shape or the scene index sends a dirty notice: a renderer reads the
-    /// light parameters one at a time, and each read needs the bundle.
+    /// change on the light shape: a renderer reads the light parameters one at a time, and each
+    /// read needs the bundle.
     MayaLightParams GetMayaLightParams() const;
     /// Forget the kept Maya light parameter bundle: the next GetMayaLightParams() reads Maya.
     void InvalidateMayaLightParams() { _mayaLightParamsValid = false; }
@@ -176,7 +175,6 @@ private:
 
     // See GetMayaLightParams(). Read and written under MayaHydra::DgAccessLock.
     mutable MayaLightParams _mayaLightParams;
-    mutable uint64_t        _mayaLightParamsNoticeCount = 0;
     mutable bool            _mayaLightParamsValid = false;
 };
 
