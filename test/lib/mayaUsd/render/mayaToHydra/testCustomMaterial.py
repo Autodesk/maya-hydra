@@ -20,6 +20,8 @@ import maya.cmds as cmds
 import fixturesUtils
 import mtohUtils
 
+from pxr import Plug
+
 class TestCustomMaterial(mtohUtils.MayaHydraBaseTestCase):
     # MayaHydraBaseTestCase.setUpClass requirement.
     _file = __file__
@@ -31,11 +33,9 @@ class TestCustomMaterial(mtohUtils.MayaHydraBaseTestCase):
     IMAGE_DIFF_FAIL_PERCENT = 1.5 if sys.platform == 'darwin' else 1.0
 
     def _customShaderPath(self):
-        # This file is <maya-hydra>/test/lib/mayaUsd/render/mayaToHydra/testCustomMaterial.py
-        mayaHydraDir = os.path.realpath(os.path.join(
-            os.path.dirname(os.path.realpath(__file__)), *[os.pardir] * 5))
-        return os.path.join(mayaHydraDir, 'lib', 'flowViewport', 'usdPlugins',
-                            'shadersDiscoveryPlugin', 'shaders', 'myCustomShader.ogsfx')
+        plugin = Plug.Registry().GetPluginWithName('flowViewportShadersDiscoveryPlugin')
+        self.assertIsNotNone(plugin, "flowViewportShadersDiscoveryPlugin is not registered")
+        return plugin.FindPluginResource('myCustomShader.ogsfx', verify=False)
 
     def test_CustomMaterial(self):
         """
