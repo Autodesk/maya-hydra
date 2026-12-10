@@ -39,7 +39,9 @@
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/rendererPlugin.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
-#if HD_API_VERSION >= 90
+#if HD_API_VERSION >= 101
+#include <pxr/imaging/hd/sceneIndexCreateArgsSchema.h>
+#elif HD_API_VERSION >= 90
 #include <pxr/imaging/hd/sceneIndexInputArgsSchema.h>
 #endif
 #include <pxr/usdImaging/usdImagingGL/engine.h>
@@ -83,8 +85,15 @@ bool _SupportsMotionBlur(const HdRendererPlugin& plugin, const HdRenderDelegate*
     const auto isTrue = [](const HdBoolDataSourceHandle& ds) {
         return ds && ds->GetTypedValue(0.0f);
     };
-#if HD_API_VERSION >= 90
-    if (isTrue(HdSceneIndexInputArgsSchema(plugin.GetSceneIndexInputArgs()).GetMotionBlurSupport())) {
+    // USD 26.08 renamed GetSceneIndexInputArgs to GetSceneIndexCreateArgs/HdSceneIndexCreateArgsSchema.
+#if HD_API_VERSION >= 101
+    if (isTrue(HdSceneIndexCreateArgsSchema(plugin.GetSceneIndexCreateArgs())
+                   .GetMotionBlurSupport())) {
+        return true;
+    }
+#elif HD_API_VERSION >= 90
+    if (isTrue(HdSceneIndexInputArgsSchema(plugin.GetSceneIndexInputArgs())
+                   .GetMotionBlurSupport())) {
         return true;
     }
 #endif

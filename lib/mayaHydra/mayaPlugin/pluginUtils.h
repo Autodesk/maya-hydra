@@ -49,7 +49,8 @@ struct MtohRendererDescription
     // We need this to disable the motion blur button on the viewport toolbar if
     // the renderer doesn't support it.
     // Answers the <overrideName>SupportsMotionBlur() MEL procedure Maya's viewport toolbar asks.
-    // Queries render delegates with HdRendererPlugin::GetSceneIndexInputArgs(), and
+    // Queries render delegates with HdRendererPlugin::GetSceneIndexInputArgs() (renamed
+    // GetSceneIndexCreateArgs() in USD 26.08), and
     // HdRenderDelegate::GetCapabilities() for those using the legacy path.
     bool supportsMotionBlur = false;
 };
