@@ -37,6 +37,7 @@ target_sources(${TARGET_NAME}
         testMeshAdapterTransform.cpp
         testMayaNodesAttributesDirtying.cpp
         testLightPrimvars.cpp
+        testDeferredTransformDirties.cpp
         testDataSourceNames.cpp
         testCustomDagNodeTranslation.cpp
         testArnoldCustomNodes.cpp

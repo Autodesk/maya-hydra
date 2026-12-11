@@ -22,6 +22,7 @@
 #include <mayaHydraLib/adapters/tokens.h>
 #include <mayaHydraLib/adapters/renderItemTopologyUtil.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
+#include <mayaHydraLib/mayaUtils.h>
 #include <mayaHydraLib/profilingUtils.h>
 
 #include <pxr/base/tf/registryManager.h>
@@ -1302,6 +1303,14 @@ void MayaHydraRenderItemAdapter::CreateCallbacks()
             if (node.hasFn(MFn::kCamera) || node.hasFn(MFn::kLight)) {
                 return;
             }
+            // With MAYA_HYDRA_DEFER_ALL_DIRTIES, a setAttr sends this message once the value is
+            // stored: send what the node-dirty callback below deferred. When nothing is deferred
+            // (an attribute-changed message nested in this set already sent it, see
+            // MayaHydraSceneIndex::FlushDeferredDirty), dirty for this plug now.
+            if (MayaHydraSceneIndex::DeferAllDirties() && (msg & MNodeMessage::kAttributeSet)
+                && adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())) {
+                return;
+            }
             adapter->MaybeMarkPrimvarDirtyForAttributeChange(plug);
         },
         reinterpret_cast<void*>(this),
@@ -1309,6 +1318,35 @@ void MayaHydraRenderItemAdapter::CreateCallbacks()
 
     if (status) {
         AddCallback(attributesChanged);
+    }
+
+    if (!MayaHydraSceneIndex::DeferAllDirties()) {
+        return;
+    }
+    // Attribute-changed alone misses the value changes of extension and dynamic attributes that
+    // only send node-dirty: Attribute Editor drag steps, keyed and driven plugs (HYDRA-2797).
+    // Maya sends node-dirty before it stores the value, so the dirty is deferred to the
+    // attribute-changed message of a setAttr or to the flush before the next draw.
+    auto plugDirty = MNodeMessage::addNodeDirtyPlugCallback(
+        obj,
+        +[](MObject& node, MPlug& plug, void* clientData) {
+            TF_UNUSED(node);
+            auto*         adapter = reinterpret_cast<MayaHydraRenderItemAdapter*>(clientData);
+            const MObject adapterNode = adapter->GetNode();
+            if (adapterNode.hasFn(MFn::kCamera) || adapterNode.hasFn(MFn::kLight)) {
+                return;
+            }
+            const MPlug topPlug = MayaHydra::GetTopPlug(plug);
+            if (!MayaHydraAdapter::IsExtensionOrDynamicAttribute(topPlug)) {
+                return;
+            }
+            const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
+            adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+        },
+        reinterpret_cast<void*>(this),
+        &status);
+    if (status) {
+        AddCallback(plugDirty);
     }
 }
 

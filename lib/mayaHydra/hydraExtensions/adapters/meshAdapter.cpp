@@ -626,6 +626,19 @@ private:
                 }
                 MayaHydra::DirtyNotifier notifier(adapter);
                 it.second(notifier);
+                // The world matrix and intermediateObject are not stored yet either: with
+                // MAYA_HYDRA_DEFER_ALL_DIRTIES, defer them to the flush before the next draw,
+                // in the same entry as the ancestors' transform dirty (HYDRA-2797).
+                if (MayaHydraSceneIndex::DeferAllDirties()
+                    && (plugAttr == MayaAttrs::mesh::worldMatrix
+                        || plugAttr == MayaAttrs::mesh::intermediateObject)) {
+                    if (plugAttr == MayaAttrs::mesh::worldMatrix) {
+                        adapter->InvalidateTransform();
+                    }
+                    const MayaHydraSceneIndex::DeferDirtyScope deferScope(
+                        *adapter->GetMayaHydraSceneIndex());
+                    notifier.flush();
+                }
                 TF_DEBUG(MAYAHYDRALIB_ADAPTER_MESH_PLUG_DIRTY)
                     .Msg(
                         "Marking prim dirty because %s plug was dirtied.\n",

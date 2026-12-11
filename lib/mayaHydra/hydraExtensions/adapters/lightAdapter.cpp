@@ -66,10 +66,19 @@ void LightAdapterParentAttributeChanged(
     MPlug&                         otherPlug,
     void*                          clientData)
 {
-    TF_UNUSED(msg);
     TF_UNUSED(otherPlug);
 
     auto* adapter = reinterpret_cast<MayaHydraDagAdapter*>(clientData);
+    // A setAttr on the light's transform or an ancestor sends this message once the value is
+    // stored: send the transform dirty _dirtyTransform deferred. When nothing is deferred, an
+    // attribute-changed message nested in this set already sent it, before this value was stored
+    // (see MayaHydraSceneIndex::FlushDeferredDirty): dirty now.
+    if (MayaHydraSceneIndex::DeferAllDirties() && (msg & MNodeMessage::kAttributeSet)
+        && !adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())
+        && adapter->IsVisible()) {
+        adapter->InvalidateTransform();
+        MayaHydra::DirtyNotifier(adapter).dirtyTransform().dirtyLightParams();
+    }
     if (plug == MayaAttrs::dagNode::visibility) {
         if (adapter->UpdateVisibility()) {
             adapter->RemovePrim();
@@ -147,14 +156,27 @@ void _dirtyLightForValueChange(MayaHydraLightAdapter* adapter, const MPlug& topP
     adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
 }
 
+// Node-dirty of the light's transform or of one of its ancestors: the world matrix may change. The
+// light params are dirtied too: the simple-light position and direction and the shadow matrix
+// come from the world matrix.
 void _dirtyTransform(MObject& node, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraDagAdapter*>(clientData);
-    if (adapter->IsVisible()) {
-        adapter->InvalidateTransform();
-        MayaHydra::DirtyNotifier(adapter).dirtyTransform().dirtyLightParams();
+    if (!adapter->IsVisible()) {
+        return;
     }
+    adapter->InvalidateTransform();
+    if (!MayaHydraSceneIndex::DeferAllDirties()) {
+        MayaHydra::DirtyNotifier(adapter).dirtyTransform().dirtyLightParams();
+        return;
+    }
+    // Maya sends this message before it stores the new value: defer the dirty to the
+    // attribute-changed message of a setAttr (LightAdapterParentAttributeChanged) or to the flush
+    // before the next draw (drag steps, keyed and driven plugs), in the same entry as the
+    // light's deferred parameter dirties (see MayaHydraSceneIndex::DeferDirtyScope).
+    const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
+    MayaHydra::DirtyNotifier(adapter).dirtyTransform().dirtyLightParams();
 }
 
 // Handles every attribute value change of the light shape, driven or set directly. Dragging an

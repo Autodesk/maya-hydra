@@ -108,6 +108,11 @@ protected:
     virtual GfMatrix4d _ComputeTransform() const;
 
 private:
+    // Whether a transform or visibility dirty is deferred for this prim with
+    // MAYA_HYDRA_DEFER_ALL_DIRTIES (see MayaHydraSceneIndex::DeferDirtyScope): Maya may not have
+    // stored the new value yet, so what is read now must not be kept.
+    bool _HasDeferredDirty() const;
+
     MDagPath   _dagPath;
     GfMatrix4d _transform;
     bool       _isVisible = true;

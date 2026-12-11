@@ -114,6 +114,12 @@ TF_DEFINE_ENV_SETTING(
     "Use mesh adapter instead of MRenderItem for Maya meshes.");
 
 TF_DEFINE_ENV_SETTING(
+    MAYA_HYDRA_DEFER_ALL_DIRTIES,
+    false,
+    "Defer transform dirties to the flush before the next draw, like the camera, light and "
+    "material parameter dirties (HYDRA-2797).");
+
+TF_DEFINE_ENV_SETTING(
     MAYA_HYDRA_PASS_NORMALS_TO_HYDRA,
     true,
     "Pass the normals to Hydra (works for both render item and mesh adapters).");
@@ -2581,6 +2587,12 @@ bool MayaHydraSceneIndex::useMayaNormals()
 {
     static const bool val = TfGetEnvSetting(MAYA_HYDRA_PASS_NORMALS_TO_HYDRA);
     return val;
+}
+
+bool MayaHydraSceneIndex::DeferAllDirties()
+{
+    static const bool deferAll = TfGetEnvSetting(MAYA_HYDRA_DEFER_ALL_DIRTIES);
+    return deferAll;
 }
 
 bool MayaHydraSceneIndex::useMeshAdapter()

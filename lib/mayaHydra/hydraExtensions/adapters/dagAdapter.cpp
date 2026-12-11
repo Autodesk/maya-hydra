@@ -35,6 +35,8 @@
 #include <maya/MPlug.h>
 #include <maya/MTransformationMatrix.h>
 
+#include <optional>
+
 PXR_NAMESPACE_OPEN_SCOPE
 // Bring the MayaHydra namespace into scope.
 // The following code currently lives inside the pxr namespace, but it would make more sense to 
@@ -144,6 +146,13 @@ void _TransformNodeDirty(MObject& node, MPlug& plug, void* clientData)
             "dirtied.\n",
             adapter->GetID().GetText(),
             plug.partialName().asChar());
+    // Maya sends this message before it stores the new value: with MAYA_HYDRA_DEFER_ALL_DIRTIES,
+    // defer the dirty to the flush before the next draw (see MayaHydraSceneIndex::DeferDirtyScope).
+    // The instanced path above is not deferred yet.
+    std::optional<MayaHydraSceneIndex::DeferDirtyScope> deferScope;
+    if (MayaHydraSceneIndex::DeferAllDirties()) {
+        deferScope.emplace(*adapter->GetMayaHydraSceneIndex());
+    }
     if (MayaHydraDagAdapter::IsVisibilityRelatedPlug(plug)) {
         MayaHydraDagAdapter::DirtyVisibilityRelatedPlug(adapter);
     } else {
@@ -187,6 +196,17 @@ MayaHydraDagAdapter::MayaHydraDagAdapter(
     _isInstanced = _dagPath.isInstanced() && _dagPath.instanceNumber() == 0;
 }
 
+bool MayaHydraDagAdapter::_HasDeferredDirty() const
+{
+    // Only transform and visibility dirties deferred with MAYA_HYDRA_DEFER_ALL_DIRTIES make
+    // these values stale: without it, nothing is read again.
+    if (!MayaHydraSceneIndex::DeferAllDirties()) {
+        return false;
+    }
+    const MayaHydraSceneIndex* sceneIndex = GetMayaHydraSceneIndex();
+    return sceneIndex && sceneIndex->HasDeferredDirty(GetID());
+}
+
 GfMatrix4d MayaHydraDagAdapter::GetTransform()
 {
     TF_DEBUG(MAYAHYDRALIB_ADAPTER_GET)
@@ -201,7 +221,9 @@ GfMatrix4d MayaHydraDagAdapter::GetTransform()
         } else {
             _transform = _ComputeTransform();
         }
-        _invalidTransform = false;
+        // A dirty deferred for this prim (see MayaHydraSceneIndex::DeferDirtyScope) means Maya
+        // may not have stored the new value yet: read it again after the dirty is sent.
+        _invalidTransform = _HasDeferredDirty();
     }
 
     return _transform;
@@ -326,6 +348,10 @@ bool MayaHydraDagAdapter::IsVisible(bool checkDirty)
 {
     if (checkDirty && _visibilityDirty) {
         UpdateVisibility();
+        // As in GetTransform(): read it again after a deferred dirty is sent. Lights never get
+        // here: they don't invalidate the visibility, their callbacks call UpdateVisibility()
+        // and remove or re-add the prim when it changes.
+        _visibilityDirty = _HasDeferredDirty();
     }
     return _isVisible;
 }

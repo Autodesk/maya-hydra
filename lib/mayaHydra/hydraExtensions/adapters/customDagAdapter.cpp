@@ -45,6 +45,8 @@
 #include <maya/MNodeMessage.h>
 #include <maya/MPlug.h>
 
+#include <optional>
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 using namespace MayaHydra;
@@ -138,6 +140,12 @@ void _CustomShapePlugDirty(MObject& node, MPlug& plug, void* clientData)
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraCustomDagAdapter*>(clientData);
     if (MayaHydraDagAdapter::IsVisibilityRelatedPlug(plug)) {
+        // Maya sends this message before it stores the new value: with
+        // MAYA_HYDRA_DEFER_ALL_DIRTIES, defer the dirty to the flush before the next draw.
+        std::optional<MayaHydraSceneIndex::DeferDirtyScope> deferScope;
+        if (MayaHydraSceneIndex::DeferAllDirties()) {
+            deferScope.emplace(*adapter->GetMayaHydraSceneIndex());
+        }
         // Shape node: visibility only — no co-dirty transform (unlike parent transforms).
         MayaHydraDagAdapter::DirtyVisibilityRelatedPlug(adapter, /*coDirtyTransform=*/false);
     }
@@ -150,6 +158,12 @@ void _CustomParentTransformDirty(MObject& node, MPlug& plug, void* clientData)
 {
     TF_UNUSED(node);
     auto* adapter = reinterpret_cast<MayaHydraCustomDagAdapter*>(clientData);
+    // Maya sends this message before it stores the new value: with MAYA_HYDRA_DEFER_ALL_DIRTIES,
+    // defer the dirty to the flush before the next draw.
+    std::optional<MayaHydraSceneIndex::DeferDirtyScope> deferScope;
+    if (MayaHydraSceneIndex::DeferAllDirties()) {
+        deferScope.emplace(*adapter->GetMayaHydraSceneIndex());
+    }
     if (MayaHydraDagAdapter::IsVisibilityRelatedPlug(plug)) {
         MayaHydraDagAdapter::DirtyVisibilityRelatedPlug(adapter);
     } else {

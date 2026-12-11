@@ -260,6 +260,18 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_PIPELINE_OVERLAP
     testRenderThreadOverlap.py
 )
 
+# MAYA_HYDRA_DEFER_ALL_DIRTIES is read once per process, so these scripts get their own
+# registration. Without it, a light's transform edits reach Flash one edit late (HYDRA-2797),
+# so they only run with it.
+set(INTERACTIVE_TEST_SCRIPT_FILES_DEFER_ALL_DIRTIES
+    testInteractiveTransformEdits.py
+    cpp/testDeferredTransformDirties.py
+)
+# The same, with MAYA_HYDRA_USE_MESH_ADAPTER=1: DAG shape adapters (mesh) instead of render items.
+set(INTERACTIVE_TEST_SCRIPT_FILES_DEFER_ALL_DIRTIES_MESH_ADAPTER
+    cpp/testDeferredShapeTransformDirties.py
+)
+
 # Interactive unit test scripts that run with the render item override off
 # (MAYAHYDRA_RENDER_ITEM_OVERRIDE=0), on the stock render item path.
 set(INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE
@@ -402,6 +414,42 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_PIPELINE_OVERLAP})
     # Assign a CTest label to these tests for easy filtering.
     apply_labels_to_test("${all_labels}" ${target})
 
+endforeach()
+
+# Defer every Maya dirty to the flush before the next draw, using interactive Maya with UI.
+# Nothing is selected in these scripts, so they have no _legacy counterpart.
+foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_DEFER_ALL_DIRTIES})
+    get_testfile_and_labels(all_labels test_filename ${script})
+    mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaUsd_get_unittest_target(target ${test_filename})
+    set(target "${target}_deferAll")
+    mayaUsd_add_test(${target}
+        INTERACTIVE
+        PYTHON_SCRIPT ${test_filename}
+        ENV
+            "MAYA_HYDRA_DEFER_ALL_DIRTIES=1"
+            "MAYA_DEFAULT_SURFACE_SHADER=standardSurface"
+            "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
+            ${mode_env}
+    )
+    apply_labels_to_test("${all_labels}" ${target})
+endforeach()
+foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_DEFER_ALL_DIRTIES_MESH_ADAPTER})
+    get_testfile_and_labels(all_labels test_filename ${script})
+    mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaUsd_get_unittest_target(target ${test_filename})
+    set(target "${target}_deferAll_meshAdapter")
+    mayaUsd_add_test(${target}
+        INTERACTIVE
+        PYTHON_SCRIPT ${test_filename}
+        ENV
+            "MAYA_HYDRA_DEFER_ALL_DIRTIES=1"
+            "MAYA_HYDRA_USE_MESH_ADAPTER=1"
+            "MAYA_DEFAULT_SURFACE_SHADER=standardSurface"
+            "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
+            ${mode_env}
+    )
+    apply_labels_to_test("${all_labels}" ${target})
 endforeach()
 
 # Leave VP2 render delegate enabled and use interactive Maya with UI.

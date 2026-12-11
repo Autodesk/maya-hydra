@@ -207,6 +207,14 @@ public:
     /// the node-dirty of a keyed or driven plug.
     void FlushDeferredAdapterDirties();
 
+    /// Whether transform, visibility and render item attribute dirties are deferred too, like the
+    /// parameter dirties above (opt-in, MAYA_HYDRA_DEFER_ALL_DIRTIES, read once per process).
+    /// Maya sends node-dirty for a transform plug before it stores the value, so a reader that
+    /// reads a prim as soon as it is dirtied (Flash) otherwise keeps the previous value
+    /// (HYDRA-2797). For now: lights, the transform and visibility of non-instanced DAG shape and
+    /// custom DAG adapters, and the extension and dynamic attributes of render items.
+    static bool DeferAllDirties();
+
     /// Keeps the locators inside a DeferDirtyScope, otherwise sends them.
     void DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries) override;
 
