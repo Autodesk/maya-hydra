@@ -25,11 +25,12 @@
 // shader is an aiStandardVolume; its parameters keep their Arnold
 // standard_volume names.
 //
-// Hydra may pull the field and material data sources on a render thread, which
-// must not touch Maya. They therefore serve a snapshot of the resolved file path
-// and material that the adapter takes on the main thread. Maya callbacks only
-// record what changed; RefreshData() re-reads it during the scene push, where
-// reading the DG and dirtying the scene index are both safe.
+// The volume prim layers the field bindings and the material binding over the
+// generic Maya prim data source. Hydra may pull these data sources on a render
+// thread, which must not touch Maya, so they serve a snapshot of the fields,
+// resolved file path and material. The snapshot is taken on the main thread,
+// when the prim is populated and from the Maya callbacks, which also dirty
+// what changed.
 //
 
 #include <mayaHydraLib/adapters/adapterDebugCodes.h>
@@ -43,14 +44,17 @@
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/type.h>
 #include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
 
+#include <maya/MEventMessage.h>
 #include <maya/MFileObject.h>
 #include <maya/MFnDependencyNode.h>
 #include <maya/MFnEnumAttribute.h>
@@ -173,17 +177,27 @@ public:
         if (_isPopulated) {
             return;
         }
-        // Read before the insert, which publishes the field bindings: observers that track
-        // field-to-volume dependencies read them when the volume is added.
-        _fields = _ReadFields();
+        // Read before the insert, which publishes the field and material bindings: observers
+        // that track field-to-volume dependencies read them when the volume is added.
+        _SetFields(_ReadFields());
         _filenameHasFrame = _FilenameHasFrame();
         _RefreshFilePath();
-        GetMayaHydraSceneIndex()->InsertPrim(this, HdPrimTypeTokens->volume, GetID());
+        _shader = _FindVolumeShader();
+        _RefreshMaterial();
+
+        auto* sceneIndex = GetMayaHydraSceneIndex();
+        // InsertPrim() also publishes the prim's ancestors, so let it add the Maya data source
+        // and then republish the prim with the volume's own data layered over it.
+        sceneIndex->InsertPrim(this, HdPrimTypeTokens->volume, GetID());
+        sceneIndex->AddPrims(
+            { { GetID(),
+                HdPrimTypeTokens->volume,
+                HdOverlayContainerDataSource::New(
+                    _VolumePrimDataSource::New(_snapshot),
+                    sceneIndex->GetPrim(GetID()).dataSource) } });
         for (const auto& field : _fields) {
             _AddFieldPrim(field);
         }
-        _shader = _FindVolumeShader();
-        _RefreshMaterial();
         if (!_shader.isNull()) {
             _AddMaterialPrim();
         }
@@ -217,40 +231,8 @@ public:
             sceneIndex->AddPrims(
                 { { GetID(), TfToken(), HdRetainedContainerDataSource::New() } });
         }
-        _fields.clear();
-        _pending = 0;
+        _SetFields({});
         _isPopulated = false;
-    }
-
-    void RefreshData() override
-    {
-        const uint32_t pending = std::exchange(_pending, 0u);
-        if (!_CanNotify()) {
-            return;
-        }
-        if (pending & _kPendingShader) {
-            _UpdateShader();
-        } else if (pending & _kPendingMaterial) {
-            _RefreshMaterial();
-            _DirtyMaterial();
-        }
-        if (pending & _kPendingFields) {
-            _UpdateFields();
-        } else if ((pending & _kPendingFilePath) && _RefreshFilePath()) {
-            _DirtyFieldFilePaths();
-        }
-    }
-
-    // Covers the "frame" dirty callback, which does not fire when time changes under the
-    // Evaluation Manager or with the render thread running.
-    void RefreshOnTimeChange() override
-    {
-        if (_fields.empty() || !_filenameHasFrame || !_CanNotify()) {
-            return;
-        }
-        if (_RefreshFilePath()) {
-            _DirtyFieldFilePaths();
-        }
     }
 
     void CreateCallbacks() override
@@ -266,7 +248,9 @@ public:
             if (status) {
                 AddCallback(id);
             }
-            id = MNodeMessage::addNodeDirtyPlugCallback(obj, _ShapePlugDirty, this, &status);
+            // "frame" is usually driven by time, and attribute-changed callbacks do not fire
+            // for time-driven plugs.
+            id = MEventMessage::addEventCallback("timeChanged", _TimeChanged, this, &status);
             if (status) {
                 AddCallback(id);
             }
@@ -283,25 +267,25 @@ public:
         MayaHydraShapeAdapter::RemoveCallbacks();
     }
 
-    std::vector<std::pair<TfToken, SdfPath>> GetVolumeFieldBindings() const override
-    {
-        return _fields;
-    }
-
-    SdfPath GetBoundMaterialOverride() const override
-    {
-        return _shader.isNull() ? SdfPath() : _materialPrimPath;
-    }
-
 private:
     using Field = std::pair<TfToken, SdfPath>;
 
-    // What the field and material data sources serve. Written on the main thread, read by
-    // whichever thread runs Hydra sync; shared so a data source outliving the adapter stays
+    // What the volume, field and material data sources serve. Written on the main thread, read
+    // by whichever thread runs Hydra sync; shared so a data source outliving the adapter stays
     // valid.
     class _Snapshot
     {
     public:
+        std::vector<Field> GetFields() const
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            return _fields;
+        }
+        void SetFields(std::vector<Field> fields)
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _fields = std::move(fields);
+        }
         std::string GetFilePath() const
         {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -317,45 +301,49 @@ private:
             _filePath = std::move(path);
             return true;
         }
+        // Material prim the volume binds, or an empty path to keep the scene index's binding.
+        SdfPath GetMaterialPath() const
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            return _materialPath;
+        }
         HdContainerDataSourceHandle GetMaterial() const
         {
             std::lock_guard<std::mutex> lock(_mutex);
             return _material;
         }
-        void SetMaterial(HdContainerDataSourceHandle material)
+        void SetMaterial(const SdfPath& path, HdContainerDataSourceHandle material)
         {
             std::lock_guard<std::mutex> lock(_mutex);
+            _materialPath = path;
             _material = std::move(material);
         }
 
     private:
         mutable std::mutex          _mutex;
+        std::vector<Field>          _fields;
         std::string                 _filePath;
+        SdfPath                     _materialPath;
         HdContainerDataSourceHandle _material;
     };
     using _SnapshotPtr = std::shared_ptr<_Snapshot>;
 
-    // Changes recorded by Maya callbacks for RefreshData().
-    static constexpr uint32_t _kPendingFields = 1u << 0;   // grid list, filename or shape
-    static constexpr uint32_t _kPendingFilePath = 1u << 1; // frame
-    static constexpr uint32_t _kPendingShader = 1u << 2;   // shader assignment
-    static constexpr uint32_t _kPendingMaterial = 1u << 3; // shader parameters
-
-    void _Request(uint32_t what)
+    // Main thread only.
+    void _SetFields(std::vector<Field> fields)
     {
-        if (!_CanNotify()) {
-            return;
-        }
-        _pending |= what;
-        GetMayaHydraSceneIndex()->RebuildAdapterOnIdle(
-            GetID(), MayaHydraSceneIndex::RebuildFlagData);
+        _fields = std::move(fields);
+        _snapshot->SetFields(_fields);
     }
 
     // Main thread only. Returns whether the snapshot's path changed.
     bool _RefreshFilePath() { return _snapshot->SetFilePath(_ResolveFilePath()); }
 
     // Main thread only.
-    void _RefreshMaterial() { _snapshot->SetMaterial(_BuildMaterialDataSource()); }
+    void _RefreshMaterial()
+    {
+        _snapshot->SetMaterial(
+            _shader.isNull() ? SdfPath() : _materialPrimPath, _BuildMaterialDataSource());
+    }
 
     /// Resolved OpenVDB file for the current frame, or an empty string for implicit shapes.
     std::string _ResolveFilePath() const
@@ -434,6 +422,60 @@ private:
         }
         return materialDs;
     }
+
+    // Layered over the volume prim's Maya data source: the field bindings, and the binding to
+    // the volume material, which takes precedence over the scene index's.
+    class _VolumePrimDataSource : public HdContainerDataSource
+    {
+    public:
+        HD_DECLARE_DATASOURCE(_VolumePrimDataSource);
+
+        TfTokenVector GetNames() override
+        {
+            return { HdVolumeFieldBindingSchema::GetSchemaToken(),
+                     HdMaterialBindingsSchema::GetSchemaToken() };
+        }
+
+        HdDataSourceBaseHandle Get(const TfToken& name) override
+        {
+            if (name == HdVolumeFieldBindingSchema::GetSchemaToken()) {
+                const auto                          fields = _snapshot->GetFields();
+                TfTokenVector                       names;
+                std::vector<HdDataSourceBaseHandle> paths;
+                names.reserve(fields.size());
+                paths.reserve(fields.size());
+                for (const auto& [gridName, fieldPath] : fields) {
+                    names.push_back(gridName);
+                    paths.push_back(HdRetainedTypedSampledDataSource<SdfPath>::New(fieldPath));
+                }
+                return HdVolumeFieldBindingSchema::BuildRetained(
+                    names.size(), names.data(), paths.data());
+            }
+            if (name == HdMaterialBindingsSchema::GetSchemaToken()) {
+                const SdfPath path = _snapshot->GetMaterialPath();
+                if (path.IsEmpty()) {
+                    return nullptr;
+                }
+                static const TfToken purposes[] = { HdMaterialBindingsSchemaTokens->allPurpose };
+                HdDataSourceBaseHandle const bindings[] = {
+                    HdMaterialBindingSchema::Builder()
+                        .SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(path))
+                        .Build()
+                };
+                return HdMaterialBindingsSchema::BuildRetained(
+                    TfArraySize(purposes), purposes, bindings);
+            }
+            return nullptr;
+        }
+
+    private:
+        explicit _VolumePrimDataSource(_SnapshotPtr snapshot)
+            : _snapshot(std::move(snapshot))
+        {
+        }
+
+        _SnapshotPtr _snapshot;
+    };
 
     // volumeField data source of one field prim: the file path follows "filename" and "frame"
     // without republishing the prim.
@@ -584,6 +626,17 @@ private:
         GetMayaHydraSceneIndex()->DirtyPrims(entries);
     }
 
+    // Follows "frame" when it selects the file through a '#' frame pattern in the filename.
+    void _UpdateFrame()
+    {
+        if (_fields.empty() || !_filenameHasFrame || !_CanNotify()) {
+            return;
+        }
+        if (_RefreshFilePath()) {
+            _DirtyFieldFilePaths();
+        }
+    }
+
     // Re-reads the grid list; republishes the field prims when it changed, else only dirties
     // their file paths.
     void _UpdateFields()
@@ -606,7 +659,7 @@ private:
             removed.push_back(field.second);
         }
         sceneIndex->RemovePrims({ removed.begin(), removed.end() });
-        _fields = std::move(fields);
+        _SetFields(std::move(fields));
         for (const auto& field : _fields) {
             _AddFieldPrim(field);
         }
@@ -642,13 +695,19 @@ private:
         _DirtyMaterial();
     }
 
-    // Flash rebuilds a volume's shading only when the volume is re-unpacked, which a field
-    // binding dirty triggers.
-    void _DirtyMaterial()
+    void _UpdateMaterial()
     {
         if (!_CanNotify()) {
             return;
         }
+        _RefreshMaterial();
+        _DirtyMaterial();
+    }
+
+    // Flash rebuilds a volume's shading only when the volume is re-unpacked, which a field
+    // binding dirty triggers.
+    void _DirtyMaterial()
+    {
         HdSceneIndexObserver::DirtiedPrimEntries entries;
         if (!_shader.isNull()) {
             entries.emplace_back(
@@ -667,8 +726,8 @@ private:
         _RemoveShaderCallbacks();
         MStatus status;
         if (!_shader.isNull()) {
-            _shaderCallbacks.push_back(
-                MNodeMessage::addNodeDirtyPlugCallback(_shader, _ShaderPlugDirty, this, &status));
+            _shaderCallbacks.push_back(MNodeMessage::addAttributeChangedCallback(
+                _shader, _ShaderAttributeChanged, this, &status));
             if (!status) {
                 _shaderCallbacks.pop_back();
             }
@@ -701,7 +760,7 @@ private:
         const MPlug topPlug = MayaHydra::GetTopPlug(plug);
         if (topPlug == MayaAttrs::dagNode::instObjGroups) {
             if (msg & (MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken)) {
-                adapter->_Request(_kPendingShader);
+                adapter->_UpdateShader();
             }
             return;
         }
@@ -710,29 +769,28 @@ private:
         }
         const MString name = topPlug.partialName(false, false, false, false, false, true);
         if (name == "grids" || name == "filename" || name == "shape") {
-            adapter->_Request(_kPendingFields);
+            adapter->_UpdateFields();
+        } else if (name == "frame") {
+            adapter->_UpdateFrame();
         }
     }
 
-    // "frame" is usually driven by time, which only dirties the plug. It only selects the file
-    // when the filename has a '#' frame pattern; otherwise every time change would re-read it.
-    static void _ShapePlugDirty(MObject& node, MPlug& plug, void* clientData)
+    static void _TimeChanged(void* clientData)
     {
-        TF_UNUSED(node);
-        auto* adapter = reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData);
-        if (adapter->_fields.empty() || !adapter->_filenameHasFrame) {
-            return;
-        }
-        if (plug.partialName(false, false, false, false, false, true) == "frame") {
-            adapter->_Request(_kPendingFilePath);
-        }
+        reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_UpdateFrame();
     }
 
-    static void _ShaderPlugDirty(MObject& node, MPlug& plug, void* clientData)
+    static void _ShaderAttributeChanged(
+        MNodeMessage::AttributeMessage msg,
+        MPlug&                         plug,
+        MPlug&                         otherPlug,
+        void*                          clientData)
     {
-        TF_UNUSED(node);
         TF_UNUSED(plug);
-        reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_Request(_kPendingMaterial);
+        TF_UNUSED(otherPlug);
+        if (msg & MNodeMessage::kAttributeSet) {
+            reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_UpdateMaterial();
+        }
     }
 
     static void _ShadingEngineAttributeChanged(
@@ -744,13 +802,12 @@ private:
         TF_UNUSED(plug);
         TF_UNUSED(otherPlug);
         if (msg & (MNodeMessage::kConnectionMade | MNodeMessage::kConnectionBroken)) {
-            reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_Request(_kPendingShader);
+            reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_UpdateShader();
         }
     }
 
     const SdfPath            _materialPrimPath;
     const _SnapshotPtr       _snapshot { std::make_shared<_Snapshot>() };
-    uint32_t                 _pending { 0 };
     std::vector<Field>       _fields;
     MObject                  _shader;
     MObject                  _shadingEngine;

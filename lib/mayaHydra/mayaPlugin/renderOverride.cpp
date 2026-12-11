@@ -3938,7 +3938,6 @@ void MtohRenderOverride::_TimeChangedCallback(void* data)
     // callbacks don't fire reliably under the Evaluation Manager during playback.
     if (instance->_mayaHydraSceneIndex) {
         instance->_mayaHydraSceneIndex->RefreshCamerasOnTimeChange();
-        instance->_mayaHydraSceneIndex->RefreshShapesOnTimeChange();
     }
 }
 
