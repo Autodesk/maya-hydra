@@ -177,10 +177,13 @@ endif()
 # mtoa custom nodes/attributes not supported on Maya 2026 and earlier.
 if(MAYA_APP_VERSION VERSION_GREATER 2026)
     list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
-        # HYDRA-2415: aiStandIn/aiVolume custom-node teardown crashes Maya with the
+        # HYDRA-2415: aiStandIn custom-node teardown crashes Maya with the
         # V2 locator-notification path while HdArnold is active (SIGSEGV / pure virtual).
         cpp/testArnoldCustomNodes.py|depOnPlugins:mtoa|disabled:HYDRA-2415
         cpp/testArnoldCustomAttributesMayaNodes.py|depOnPlugins:mtoa
+        cpp/testAiVolumeAdapter.py|depOnPlugins:mtoa
+        # HYDRA-2809: CI does not build Flash with OpenVDB yet, and the test has no baselines.
+        testAiVolumeRender.py|depOnPlugins:mtoa|disabled:HYDRA-2809
     )
 endif()
 
