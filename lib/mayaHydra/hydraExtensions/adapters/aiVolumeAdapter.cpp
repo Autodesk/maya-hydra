@@ -26,11 +26,11 @@
 // standard_volume names.
 //
 // The volume prim layers the field bindings and the material binding over the
-// generic Maya prim data source. Hydra may pull these data sources on a render
-// thread, which must not touch Maya, so they serve a snapshot of the fields,
-// resolved file path and material. The snapshot is taken on the main thread,
-// when the prim is populated and from the Maya callbacks, which also dirty
-// what changed.
+// generic Maya prim data source. Which prims exist (the fields, and the material
+// when there is an aiStandardVolume) and the resolved file path are kept from the
+// main thread, when the prim is populated and from the Maya callbacks, which also
+// dirty what changed. The material reads the shader's parameters when Hydra pulls
+// it, under the DG access lock, like the other adapters' data.
 //
 
 #include <mayaHydraLib/adapters/adapterDebugCodes.h>
@@ -59,6 +59,7 @@
 #include <maya/MFnDependencyNode.h>
 #include <maya/MFnEnumAttribute.h>
 #include <maya/MNodeMessage.h>
+#include <maya/MObjectHandle.h>
 #include <maya/MPlug.h>
 #include <maya/MPlugArray.h>
 
@@ -148,6 +149,59 @@ MObject _SourceNode(const MPlug& plug)
         return MObject::kNullObj;
     }
     return conns[0].node();
+}
+
+/// Material prim data: a volume terminal fed by an arnold:standard_volume node carrying the
+/// parameter values of \p shader, an aiStandardVolume.
+HdContainerDataSourceHandle
+_BuildMaterialDataSource(const MObject& shader, const SdfPath& materialPrimPath)
+{
+    MayaHydra::DgAccessLock dgLock;
+
+    MFnDependencyNode shaderNode(shader);
+
+    HdMaterialNode node;
+    node.path = materialPrimPath.AppendChild(_tokens->standard_volume);
+    node.identifier = _tokens->arnoldStandardVolume;
+    for (const auto& [attr, param] : _floatParams) {
+        const MPlug plug = shaderNode.findPlug(attr, true);
+        if (!plug.isNull()) {
+            node.parameters[TfToken(param)] = VtValue(plug.asFloat());
+        }
+    }
+    for (const auto& [attr, param] : _colorParams) {
+        const MPlug plug = shaderNode.findPlug(attr, true);
+        if (!plug.isNull() && plug.numChildren() == 3) {
+            node.parameters[TfToken(param)] = VtValue(
+                GfVec3f(plug.child(0).asFloat(), plug.child(1).asFloat(), plug.child(2).asFloat()));
+        }
+    }
+    for (const auto& [attr, param] : _stringParams) {
+        const MPlug plug = shaderNode.findPlug(attr, true);
+        if (!plug.isNull()) {
+            node.parameters[TfToken(param)] = VtValue(std::string(plug.asString().asChar()));
+        }
+    }
+    for (const auto& [attr, param] : _enumParams) {
+        const MPlug plug = shaderNode.findPlug(attr, true);
+        if (!plug.isNull()) {
+            MFnEnumAttribute enumAttr(plug.attribute());
+            node.parameters[TfToken(param)]
+                = VtValue(TfStringToLower(enumAttr.fieldName(plug.asShort()).asChar()));
+        }
+    }
+
+    HdMaterialNetwork network;
+    network.nodes.push_back(node);
+    HdMaterialNetworkMap networkMap;
+    networkMap.map[HdMaterialTerminalTokens->volume] = network;
+    networkMap.terminals.push_back(node.path);
+
+    HdContainerDataSourceHandle materialDs;
+    if (!_ConvertHdMaterialNetworkToHdDataSources(networkMap, &materialDs)) {
+        return nullptr;
+    }
+    return materialDs;
 }
 
 } // namespace
@@ -271,8 +325,8 @@ private:
     using Field = std::pair<TfToken, SdfPath>;
 
     // What the volume, field and material data sources serve. Written on the main thread, read
-    // by whichever thread runs Hydra sync; shared so a data source outliving the adapter stays
-    // valid.
+    // by whichever thread pulls the data sources; shared so a data source outliving the adapter
+    // stays valid.
     class _Snapshot
     {
     public:
@@ -307,24 +361,25 @@ private:
             std::lock_guard<std::mutex> lock(_mutex);
             return _materialPath;
         }
-        HdContainerDataSourceHandle GetMaterial() const
+        // The aiStandardVolume the material reads, or an invalid handle.
+        MObjectHandle GetShader() const
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            return _material;
+            return _shader;
         }
-        void SetMaterial(const SdfPath& path, HdContainerDataSourceHandle material)
+        void SetMaterial(const SdfPath& path, const MObject& shader)
         {
             std::lock_guard<std::mutex> lock(_mutex);
             _materialPath = path;
-            _material = std::move(material);
+            _shader = shader.isNull() ? MObjectHandle() : MObjectHandle(shader);
         }
 
     private:
-        mutable std::mutex          _mutex;
-        std::vector<Field>          _fields;
-        std::string                 _filePath;
-        SdfPath                     _materialPath;
-        HdContainerDataSourceHandle _material;
+        mutable std::mutex _mutex;
+        std::vector<Field> _fields;
+        std::string        _filePath;
+        SdfPath            _materialPath;
+        MObjectHandle      _shader;
     };
     using _SnapshotPtr = std::shared_ptr<_Snapshot>;
 
@@ -341,8 +396,7 @@ private:
     // Main thread only.
     void _RefreshMaterial()
     {
-        _snapshot->SetMaterial(
-            _shader.isNull() ? SdfPath() : _materialPrimPath, _BuildMaterialDataSource());
+        _snapshot->SetMaterial(_shader.isNull() ? SdfPath() : _materialPrimPath, _shader);
     }
 
     /// Resolved OpenVDB file for the current frame, or an empty string for implicit shapes.
@@ -366,61 +420,6 @@ private:
         file.setResolveMethod(MFileObject::kInputFile);
         const MString resolved = file.resolvedFullName();
         return resolved.length() > 0 ? resolved.asChar() : file.expandedFullName().asChar();
-    }
-
-    /// Material prim data: a volume terminal fed by an arnold:standard_volume node carrying the
-    /// aiStandardVolume's parameter values.
-    HdContainerDataSourceHandle _BuildMaterialDataSource() const
-    {
-        MayaHydra::DgAccessLock dgLock;
-
-        if (_shader.isNull()) {
-            return nullptr;
-        }
-        MFnDependencyNode shader(_shader);
-
-        HdMaterialNode node;
-        node.path = _materialPrimPath.AppendChild(_tokens->standard_volume);
-        node.identifier = _tokens->arnoldStandardVolume;
-        for (const auto& [attr, param] : _floatParams) {
-            const MPlug plug = shader.findPlug(attr, true);
-            if (!plug.isNull()) {
-                node.parameters[TfToken(param)] = VtValue(plug.asFloat());
-            }
-        }
-        for (const auto& [attr, param] : _colorParams) {
-            const MPlug plug = shader.findPlug(attr, true);
-            if (!plug.isNull() && plug.numChildren() == 3) {
-                node.parameters[TfToken(param)] = VtValue(GfVec3f(
-                    plug.child(0).asFloat(), plug.child(1).asFloat(), plug.child(2).asFloat()));
-            }
-        }
-        for (const auto& [attr, param] : _stringParams) {
-            const MPlug plug = shader.findPlug(attr, true);
-            if (!plug.isNull()) {
-                node.parameters[TfToken(param)] = VtValue(std::string(plug.asString().asChar()));
-            }
-        }
-        for (const auto& [attr, param] : _enumParams) {
-            const MPlug plug = shader.findPlug(attr, true);
-            if (!plug.isNull()) {
-                MFnEnumAttribute enumAttr(plug.attribute());
-                node.parameters[TfToken(param)]
-                    = VtValue(TfStringToLower(enumAttr.fieldName(plug.asShort()).asChar()));
-            }
-        }
-
-        HdMaterialNetwork network;
-        network.nodes.push_back(node);
-        HdMaterialNetworkMap networkMap;
-        networkMap.map[HdMaterialTerminalTokens->volume] = network;
-        networkMap.terminals.push_back(node.path);
-
-        HdContainerDataSourceHandle materialDs;
-        if (!_ConvertHdMaterialNetworkToHdDataSources(networkMap, &materialDs)) {
-            return nullptr;
-        }
-        return materialDs;
     }
 
     // Layered over the volume prim's Maya data source: the field bindings, and the binding to
@@ -511,6 +510,7 @@ private:
         TfToken      _gridName;
     };
 
+    // Reads the shader's parameters on each pull, so a material dirty needs no refresh first.
     class _MaterialPrimDataSource : public HdContainerDataSource
     {
     public:
@@ -520,16 +520,25 @@ private:
 
         HdDataSourceBaseHandle Get(const TfToken& name) override
         {
-            return name == HdMaterialSchema::GetSchemaToken() ? _snapshot->GetMaterial() : nullptr;
+            if (name != HdMaterialSchema::GetSchemaToken()) {
+                return nullptr;
+            }
+            const MObjectHandle shader = _snapshot->GetShader();
+            if (!shader.isValid()) {
+                return nullptr;
+            }
+            return _BuildMaterialDataSource(shader.object(), _materialPrimPath);
         }
 
     private:
-        explicit _MaterialPrimDataSource(_SnapshotPtr snapshot)
+        _MaterialPrimDataSource(_SnapshotPtr snapshot, const SdfPath& materialPrimPath)
             : _snapshot(std::move(snapshot))
+            , _materialPrimPath(materialPrimPath)
         {
         }
 
         _SnapshotPtr _snapshot;
+        SdfPath      _materialPrimPath;
     };
 
     // Grids named by the "grids" attribute (space separated), each with its field prim path.
@@ -586,7 +595,7 @@ private:
         GetMayaHydraSceneIndex()->AddPrims(
             { { _materialPrimPath,
                 HdPrimTypeTokens->material,
-                _MaterialPrimDataSource::New(_snapshot) } });
+                _MaterialPrimDataSource::New(_snapshot, _materialPrimPath) } });
     }
 
     // The aiStandardVolume driving this volume: the shading group's volumeShader, else its
@@ -700,7 +709,6 @@ private:
         if (!_CanNotify()) {
             return;
         }
-        _RefreshMaterial();
         _DirtyMaterial();
     }
 
