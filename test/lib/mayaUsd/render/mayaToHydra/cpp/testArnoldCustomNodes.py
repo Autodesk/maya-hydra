@@ -20,9 +20,8 @@
 #    renderer-specific Hydra schemas.
 #    Tested: aiPhotometricLight -> sphereLight
 #            aiStandIn          -> ArnoldProcedural
-#            aiVolume           -> ArnoldVolume
 #    NOT tested here (have existing maya-hydra adapters that bypass mayaCustomDagNode):
-#            aiSkyDomeLight, aiAreaLight
+#            aiSkyDomeLight, aiAreaLight, aiVolume (see testAiVolumeAdapter.py)
 #
 import maya.cmds as cmds
 import fixturesUtils
@@ -83,19 +82,6 @@ class TestArnoldCustomNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.setAttr(self._standInShape + ".standInDrawOverride", 4)
         cmds.refresh()
 
-    def _setupVolume(self):
-        with PluginLoaded('mtoa'):
-            xform = cmds.createNode('transform', name='volume1')
-            shape = cmds.createNode(
-                'aiVolume',
-                name='volumeShape1',
-                parent=xform,
-            )
-            self._volumeShape = cmds.ls(shape, long=True)[0]
-            cmds.setAttr(self._volumeShape + ".filename",
-                         "/path/to/test.vdb", type="string")
-        cmds.refresh()
-
     def test_photometricLightTranslation(self):
         self._setArnoldRenderer()
         self._setupPhotometricLight()
@@ -111,14 +97,6 @@ class TestArnoldCustomNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.mayaHydraCppTest(
                 self._standInShape,
                 f="ArnoldCustomNodes.standInTranslation")
-
-    def test_volumeTranslation(self):
-        self._setArnoldRenderer()
-        self._setupVolume()
-        with PluginLoaded('mayaHydraCppTests'):
-            cmds.mayaHydraCppTest(
-                self._volumeShape,
-                f="ArnoldCustomNodes.volumeTranslation")
 
 
 if __name__ == '__main__':
