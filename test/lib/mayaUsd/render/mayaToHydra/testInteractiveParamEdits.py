@@ -22,37 +22,51 @@
 # is still held down.
 
 import os
-import sys
 
 import maya.cmds as cmds
 import maya.OpenMayaUI as omui
 
 import fixturesUtils
+import imageDiffUtils
 import imageUtils
 import mayaUtils
 import mtohUtils
 
 
-def _meanAbsDifference(imagePath1, imagePath2):
-    '''Mean per-channel absolute difference (0-255) of two same-size images, every 2nd pixel.'''
-    from PySide6.QtGui import QImage
-    image1 = QImage(imagePath1)
-    image2 = QImage(imagePath2)
-    total = 0.0
-    count = 0
-    for y in range(0, image1.height(), 2):
-        for x in range(0, image1.width(), 2):
-            c1 = image1.pixelColor(x, y)
-            c2 = image2.pixelColor(x, y)
-            total += (abs(c1.red() - c2.red()) + abs(c1.green() - c2.green())
-                      + abs(c1.blue() - c2.blue())) / 3.0
-            count += 1
-    return total / max(count, 1)
-
-
 class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
     # MayaHydraBaseTestCase.setUpClass requirement.
     _file = __file__
+
+    # idiff thresholds for every comparison in this file: an image fails when more than
+    # _imageFailPercent % of its pixels differ by more than _imageFail (just above 1/255). A
+    # viewport that shows the expected value matches its reference pixel for pixel. The smallest
+    # change these tests must detect, one drag step of the spot light intensity, puts about 2% of
+    # the pixels over 1/255.
+    _imageFail = 0.004
+    _imageFailPercent = 0.5
+
+    def assertImagesMatch(self, referencePath, actualPath, message):
+        '''Fail with message, followed by idiff's report, when actualPath differs from
+        referencePath beyond the thresholds above.'''
+        try:
+            self.assertImagesClose(referencePath, actualPath,
+                                   fail=self._imageFail, failpercent=self._imageFailPercent)
+        except AssertionError as error:
+            raise self.failureException('%s\n%s' % (message, error)) from None
+
+    def assertImagesDiffer(self, referencePath, actualPath, message):
+        '''Fail with message when actualPath passes assertImagesMatch against referencePath.
+        Uses the same idiff thresholds, so a change that passes this check is one that
+        assertImagesMatch rejects.'''
+        proc = imageDiffUtils.imageDiff(
+            referencePath, actualPath, verbose=False,
+            fail=self._imageFail, failpercent=self._imageFailPercent,
+            warn=self._imageFail, warnpercent=self._imageFailPercent)
+        # idiff return codes: 0 match, 1 warning, 2 failure, 3 size mismatch, 4 file error.
+        if proc is None or proc.returncode not in (0, 1, 2):
+            self.fail('idiff could not compare %s and %s:\n%s' % (
+                referencePath, actualPath, proc.stdout if proc else 'idiff did not run'))
+        self.assertEqual(proc.returncode, 2, '%s\n%s' % (message, proc.stdout))
 
     def setUp(self):
         super(TestInteractiveParamEdits, self).setUp()
@@ -156,10 +170,9 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         (mouse button still held) must already show the value the attribute holds then, not the
         value of the previous mouse move, and must still show it after the release.
 
-        The image is compared with a reference rendered through setAttr at the held value. The
-        tolerance is 5% of the difference between that reference and an image rendered one
-        drag step earlier: a correct viewport matches the reference exactly (difference
-        0.000), and a viewport that lags behind the mouse is rejected.
+        The image is compared with idiff to a reference rendered through setAttr at the held
+        value. An image rendered one drag step earlier must fail the same comparison, which
+        proves that a viewport lagging one step behind the mouse is rejected.
         Comparing the drag with the release alone would pass when both show a stale value.
 
         referencePlug: the plug set to render the references when it isn't plugName, for a
@@ -194,36 +207,23 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         reference = self.renderAt(referencePlug, held['value'], name + 'Reference')
 
         # Sanity: the change is visible, so the comparisons below mean something.
-        effect = _meanAbsDifference(before, reference)
-        self.assertGreater(
-            effect, 0.5,
-            'Changing %s has no visible effect (mean difference %.3f)' % (plugName, effect))
+        self.assertImagesDiffer(
+            reference, before, 'Changing %s has no visible effect' % plugName)
         # Sanity: one drag step is visible too, or the test could not tell a lagging viewport
         # from a correct one.
-        lag = _meanAbsDifference(oneStepBehind, reference)
-        self.assertGreater(
-            lag, 0.05,
-            'One drag step of %s is not visible (mean difference %.3f): the test cannot detect '
-            'a viewport that lags behind the mouse' % (plugName, lag))
+        self.assertImagesDiffer(
+            reference, oneStepBehind,
+            'One drag step of %s is not visible: the test cannot detect a viewport that lags '
+            'behind the mouse' % plugName)
 
-        heldResidual = _meanAbsDifference(held['path'], reference)
-        afterResidual = _meanAbsDifference(after, reference)
-        sys.__stdout__.write(
-            '%s: effect %.3f, one-step lag %.3f, during-drag vs reference %.3f, '
-            'after-release vs reference %.3f\n' % (
-                plugName, effect, lag, heldResidual, afterResidual))
-        sys.__stdout__.flush()
-        tolerance = 0.05 * lag
-        self.assertLess(
-            heldResidual, tolerance,
+        self.assertImagesMatch(
+            reference, held['path'],
             'Viewport not up to date during the %s drag: it differs from the viewport rendered '
-            'at the held value %s by %.3f (a viewport one step behind would differ by %.3f)' % (
-                plugName, held['value'], heldResidual, lag))
-        self.assertLess(
-            afterResidual, tolerance,
+            'at the held value %s' % (plugName, held['value']))
+        self.assertImagesMatch(
+            reference, after,
             'Viewport not up to date after the %s drag: it differs from the viewport rendered '
-            'at the held value %s by %.3f (a viewport one step behind would differ by %.3f)' % (
-                plugName, held['value'], afterResidual, lag))
+            'at the held value %s' % (plugName, held['value']))
 
     # What: dragging the spot light Intensity slider should update the viewport during the drag,
     #       not only when the mouse is released (HYDRA-2778).
@@ -344,17 +344,11 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         after = self.takeSnapshot('drivenSetAttrAfter')
         cmds.disconnectAttr(driver + '.outputX', diffuse)
         reference = self.renderAt(diffuse, 0.8, 'drivenSetAttrReference')
-        effect = _meanAbsDifference(before, reference)
-        self.assertGreater(
-            effect, 0.5, 'Changing diffuse has no visible effect (mean difference %.3f)' % effect)
-        residual = _meanAbsDifference(after, reference)
-        sys.__stdout__.write('driven diffuse setAttr: effect %.3f, after vs reference %.3f\n' % (
-            effect, residual))
-        sys.__stdout__.flush()
-        self.assertLess(
-            residual, 0.05 * effect,
+        self.assertImagesDiffer(reference, before, 'Changing diffuse has no visible effect')
+        self.assertImagesMatch(
+            reference, after,
             'Viewport not updated after setting the plug that drives diffuse: it differs from '
-            'the reference by %.3f (the old value differs by %.3f)' % (residual, effect))
+            'the reference')
 
     # What: changing the spot light Penumbra Angle should update the viewport. It was never
     #       re-read: penumbraAngle was missing from the light adapter's parameter list.
@@ -365,9 +359,7 @@ class TestInteractiveParamEdits(mtohUtils.MayaHydraBaseTestCase):
         before = self.takeSnapshot('penumbraBefore')
         cmds.setAttr(self.spotShape + '.penumbraAngle', 10.0)
         after = self.takeSnapshot('penumbraAfter')
-        diff = _meanAbsDifference(before, after)
-        self.assertGreater(
-            diff, 0.2, 'Viewport not updated for penumbraAngle (mean difference %.3f)' % diff)
+        self.assertImagesDiffer(before, after, 'Viewport not updated for penumbraAngle')
 
 
 if __name__ == '__main__':
