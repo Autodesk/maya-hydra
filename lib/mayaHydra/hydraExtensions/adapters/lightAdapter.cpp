@@ -32,7 +32,6 @@
 #include <maya/M3dView.h>
 #include <maya/MColor.h>
 #include <maya/MFnAttribute.h>
-#include <maya/MFnAreaLight.h>
 #include <maya/MFnLight.h>
 #include <maya/MFnPointLight.h>
 #include <maya/MFnSpotLight.h>
@@ -674,7 +673,6 @@ VtValue MayaHydraLightAdapter::GetLightMaterialNetwork() const
     // Debug: Print Maya light parameters
     TF_DEBUG(MAYAHYDRALIB_ADAPTER_GET).Msg("Maya light parameters:\n");
 
-    const auto inclusiveMatrix = GetDagPath().inclusiveMatrix();
     const bool shadowsEnabled = GetShadowsEnabled(mayaLight);
 
     // Get Maya parameters (including Arnold attributes with "ai" prefix)
@@ -691,7 +689,7 @@ VtValue MayaHydraLightAdapter::GetLightMaterialNetwork() const
     lightNode.parameters[HdLightTokens->colorTemperature] = VtValue(mayaParams.colorTemperature);
     lightNode.parameters[HdLightTokens->shadowEnable] = VtValue(shadowsEnabled);
     lightNode.parameters[HdLightTokens->shadowColor] = VtValue(mayaParams.shadowColor);
-    lightNode.parameters[HdTokens->transform] = VtValue(GetGfMatrixFromMaya(inclusiveMatrix));
+    lightNode.parameters[HdTokens->transform] = VtValue(_ComputeTransform());
 
     // Add additional RenderMan specific parameters
     lightNode.parameters[TfToken("visibility:camera")]
@@ -729,8 +727,7 @@ VtValue MayaHydraLightAdapter::GetLightMaterialNetwork() const
 
         // PxrSphereLight is a sphere-shaped light that needs a radius
         constexpr float defaultPointLightRadius = 0.01f;
-        const float     radius
-            = mayaParams.radius > 0.0f ? mayaParams.radius : defaultPointLightRadius;
+        const float radius = mayaParams.radius > 0.0f ? mayaParams.radius : defaultPointLightRadius;
         lightNode.parameters[HdLightTokens->radius] = VtValue(radius);
 
     } else if (lightType == "spotLight") {
@@ -755,19 +752,22 @@ VtValue MayaHydraLightAdapter::GetLightMaterialNetwork() const
         lightNode.parameters[HdLightTokens->shapingConeSoftness]
             = VtValue(spotLight.penumbraAngle() * 180.0 / M_PI);
     } else if ((lightType == "areaLight") || isAnArnoldAreaLight) {
-        lightNode.identifier = TfToken("PxrRectLight");
-
-        // Area light specific parameters using proper USD tokens
-        MFnAreaLight                areaLight(GetDagPath());
-        constexpr float             defaultWidthForAreaLights = 2.0f;
-        constexpr float             defaultHeightForAreaLights = 2.0f;
-        double                      scale[3] = { 1.0, 1.0, 1.0 };
-        const MTransformationMatrix modelMatrix(inclusiveMatrix);
-        modelMatrix.getScale(scale, MSpace::kWorld);
-        const float widthScaled = defaultWidthForAreaLights * scale[0];
-        const float heightScaled = defaultHeightForAreaLights * scale[1];
-        lightNode.parameters[HdLightTokens->width] = VtValue(widthScaled);
-        lightNode.parameters[HdLightTokens->height] = VtValue(heightScaled);
+        // hdPrman takes the light's shape from the shader name. The sizes are the unscaled
+        // unit shape (a 2x2 quad, a radius-1 disk, a radius-1 cylinder of length 2), as the
+        // light params report them: the transform carries the scale.
+        const TfToken& shapeType = LightType();
+        if (shapeType == HdPrimTypeTokens->diskLight) {
+            lightNode.identifier = TfToken("PxrDiskLight");
+            lightNode.parameters[HdLightTokens->radius] = VtValue(1.0f);
+        } else if (shapeType == HdPrimTypeTokens->cylinderLight) {
+            lightNode.identifier = TfToken("PxrCylinderLight");
+            lightNode.parameters[HdLightTokens->radius] = VtValue(1.0f);
+            lightNode.parameters[HdLightTokens->length] = VtValue(2.0f);
+        } else {
+            lightNode.identifier = TfToken("PxrRectLight");
+            lightNode.parameters[HdLightTokens->width] = VtValue(2.0f);
+            lightNode.parameters[HdLightTokens->height] = VtValue(2.0f);
+        }
     } else {
         const bool isSkyDomeLight = IsDagPathAnArnoldSkyDomeLight(GetDagPath());
         if (isSkyDomeLight) {

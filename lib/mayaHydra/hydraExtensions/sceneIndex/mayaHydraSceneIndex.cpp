@@ -1266,19 +1266,6 @@ SdfPath MayaHydraSceneIndex::GetCameraPrimPath(const MDagPath& camPath) const
 
 SdfPath MayaHydraSceneIndex::GetDelegateID(TfToken name) { return _ID; }
 
-MayaHydraSceneIndex::LightDagPathMap MayaHydraSceneIndex::GetGlobalLightPaths() const
-{
-    LightDagPathMap allLightPaths;
-    allLightPaths.reserve(_lightAdapters.size());
-    // By the time this function is called _lightAdapters should already have been populated
-    // with both Maya and Arnold light adapters. The adapters contain the DagPath information
-    // we store it here in unordered_map for fast retrieval
-    for (const auto& entry : _lightAdapters)
-        allLightPaths.emplace(
-            entry.second->GetDagPath().fullPathName().asChar(), entry.second->GetDagPath());
-    return allLightPaths;
-}
-
 void MayaHydraSceneIndex::FlushPendingUpdates()
 {
     if (_isTearingDown) {

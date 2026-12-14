@@ -331,9 +331,6 @@ public:
     /// Is using an environment variable to tell if we should use the mesh adapter instead of the
     /// render item adapter for Maya meshes or when we are using batch production rendering it should be always on
     bool useMeshAdapter();
-    
-    using LightDagPathMap = std::unordered_map<std::string, MDagPath>;
-    LightDagPathMap GetGlobalLightPaths() const;
 
     /// Get all paths of all lighted prims
     void GetLightedPrimPaths(SdfPathVector& lightedPrimPaths);
