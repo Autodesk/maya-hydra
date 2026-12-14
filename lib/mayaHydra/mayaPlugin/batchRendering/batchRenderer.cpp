@@ -106,6 +106,9 @@ void dumpHydraScene(const HdRenderIndex* renderIndex)
         if (dumpFile.is_open()) {
             constexpr const char* kTerminalSceneIndexMsg = "terminal scene index";
             auto si = renderIndex->GetTerminalSceneIndex();
+
+            Fvp::writeSceneIndexTree(si, dumpFile);
+
             if (!sceneIndexName.empty()) {
                 auto siHasName = Fvp::SceneIndexDisplayNamePred(sceneIndexName);
                 auto found = Fvp::findSceneIndexInTree(si, siHasName);
