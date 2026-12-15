@@ -1342,6 +1342,9 @@ void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
         _deferredDirtyLocators.clear();
     }
     MH_PROFILE_FUNCTION();
+    // A prim removed since its dirty was deferred needs no special handling: the base class
+    // DirtyPrims drops the entries whose path is no longer in the scene index, and a prim
+    // re-created at the same path was already fully dirtied by its added notice.
     HdRetainedSceneIndex::DirtyPrims(entries);
 }
 
