@@ -4455,12 +4455,16 @@ void MtohRenderOverride::_CreateFramePassesData()
 
 bool MtohRenderOverride::_PanelIsVisibleWithMotionBlur(const MString& panelName)
 {
-#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
     M3dView view;
-    return M3dView::getM3dViewFromModelPanel(panelName, view) == MS::kSuccess && view.isVisible()
-        && view.motionBlur();
+    if (M3dView::getM3dViewFromModelPanel(panelName, view) != MS::kSuccess || !view.isVisible()) {
+        return false;
+    }
+#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
+    return view.motionBlur();
 #else
-    return false;
+    // No per-viewport toggle: every visible viewport blurs its camera, and the global shutter
+    // (mtohMotionSampleStart/End) decides whether there is any motion blur.
+    return true;
 #endif
 }
 

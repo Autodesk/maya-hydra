@@ -15,6 +15,7 @@
 #
 import unittest
 
+import maya.api.OpenMayaUI as omui
 import maya.cmds as cmds
 import maya.mel as mel
 
@@ -107,11 +108,14 @@ class TestCommand(unittest.TestCase):
             cmds.mayaHydra(**{flag: 1})
             self.assertTrue(cmds.objExists(
                 "defaultRenderGlobals.mtohMotionSampleStart"))
-            # The global motion blur shutter defaults to half a frame on each side.
+            # The global motion blur shutter defaults to half a frame on each side
+            # when viewports have their own motion blur toggle. Without it the shutter
+            # alone turns motion blur on, so it defaults to closed.
+            defaultShutterValue = 0.5 if hasattr(omui.M3dView, "motionBlur") else 0.0
             self.assertAlmostEqual(cmds.getAttr(
-                "defaultRenderGlobals.mtohMotionSampleStart"), -0.5)
+                "defaultRenderGlobals.mtohMotionSampleStart"), -defaultShutterValue)
             self.assertAlmostEqual(cmds.getAttr(
-                "defaultRenderGlobals.mtohMotionSampleEnd"), 0.5)
+                "defaultRenderGlobals.mtohMotionSampleEnd"), defaultShutterValue)
 
     # What: each Hydra render override tells Maya whether its viewports can turn on motion blur.
     # How: look up the <overrideName>SupportsMotionBlur MEL proc that Maya's modelEditor checks.
