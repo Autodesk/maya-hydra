@@ -170,6 +170,7 @@ class TestCommand(unittest.TestCase):
         finally:
             cmds.deleteUI(window)
 
+    @unittest.skip("Waiting for Flash to report motion blur support")
     def test_globalShutterPlacement(self):
         if cmds.about(batch=True):
             self.skipTest("The option box needs the UI")

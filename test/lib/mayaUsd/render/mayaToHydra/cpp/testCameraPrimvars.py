@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import maya.api.OpenMayaUI as omui
 import maya.cmds as cmds
 import maya.mel as mel
 import fixturesUtils
@@ -155,6 +156,10 @@ class TestCameraPrimvars(mtohUtils.MayaHydraBaseTestCase):
     # off, then run the C++ test that sets which camera each of two made-up viewports blurs.
     # Expect: 0 / 0 for a camera that does not blur, else the global shutter -0.5 / 0.5.
     def test_shutterPerViewport(self):
+        # Without the per-viewport toggle (Maya > 2027) the global shutter defaults to
+        # 0 / 0, not the -0.5 / 0.5 this test expects.
+        if not hasattr(omui.M3dView, "motionBlur"):
+            self.skipTest("This Maya has no per-viewport motion blur")
         cmds.file(new=True, force=True)
         self.setTestRenderer()
         for index in (1, 2):

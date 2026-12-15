@@ -653,7 +653,6 @@ TEST(CameraPrimvars, ShutterPerViewport)
     EXPECT_EQ(readShutter(cam1Path), GfVec2d(0.0, 0.0));
     EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.0, 0.0));
 
-
     {
         SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
         viewportSceneIndex->SetMotionBlurredCamera("viewA", cam1Path);
