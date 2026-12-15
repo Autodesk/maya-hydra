@@ -121,6 +121,59 @@ void _CollectUnresolvedNodeDefs(const MaterialX::DocumentPtr& doc, std::set<std:
         }
     }
 }
+
+// LookDevX uses geomcolor index 0 for the Maya vertex color stream
+// but Hydra doesn't support MaterialX's geomcolor so we replace it here 
+// by geompropvalue 'vertexColor', which will be picked by Hydra as
+// primvar 'vertexColor' that we publish for meshes that have the vertex color stream.
+void _FixVertexColorReference(const MaterialX::DocumentPtr& doc)
+{
+    static const std::string geomcolor("geomcolor");
+    static const std::string geompropvalue("geompropvalue");
+    static const std::string color4("color4");
+    static const std::string index("index");
+
+    std::vector<MaterialX::NodePtr> nodes = doc->getNodes(geomcolor);
+    for (const auto& nodeGraph : doc->getNodeGraphs()) {
+        const auto graphNodes = nodeGraph->getNodes(geomcolor);
+        nodes.insert(nodes.end(), graphNodes.begin(), graphNodes.end());
+    }
+    for (const auto& node : nodes) {
+        // Only index 0 maps to vertexColor.
+        const MaterialX::InputPtr indexInput = node->getInput(index);
+        if (indexInput) {
+            const MaterialX::ValuePtr value = indexInput->getValue();
+            if (!value || !value->isA<int>() || value->asA<int>() != 0) {
+                continue;
+            }
+        }
+        const auto graph = node->getParent()->asA<MaterialX::GraphElement>();
+        if (!graph) {
+            continue;
+        }
+
+        MaterialX::NodePtr reader = node;
+        const std::string  type = node->getType();
+        if (type == "color3") {
+            reader = graph->addNode(
+                geompropvalue, graph->createValidChildName(node->getName() + "_vertexColor"), color4);
+            node->setCategory("convert");
+            node->addInput("in", color4)->setConnectedNode(reader);
+        } else if (type == color4) {
+            node->setCategory(geompropvalue);
+        } else {
+            continue;
+        }
+        node->removeInput(index);
+        node->removeAttribute(MaterialX::InterfaceElement::NODE_DEF_ATTRIBUTE);
+        reader->setInputValue(
+            "geomprop", MayaHydraAdapterTokens->vertexColor.GetString(), "string");
+
+        TF_DEBUG(MAYAHYDRALIB_ADAPTER_MATERIALS)
+            .Msg("Reading geomcolor node %s from the %s primvar\n",
+                 node->getNamePath().c_str(), MayaHydraAdapterTokens->vertexColor.GetText());
+    }
+}
 #endif // WANT_MATERIALX_BUILD
 
 // LookdevX reports edits to a MaterialX document (input values, nodes and connections added or
@@ -670,6 +723,8 @@ private:
                     searchPaths.asString().c_str());
             }
         }
+
+        _FixVertexColorReference(mtlxDoc);
 
         // Create a Usd Stage from the MaterialX document
         auto stage = UsdStage::CreateInMemory("tmp.usda", TfNullPtr);
