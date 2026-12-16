@@ -46,6 +46,10 @@ if (CODE_COVERAGE)
     )
 endif()
 
+# Exports mayaHydraFlushCoverage, which the test harness calls before it
+# terminates Maya, so that each module writes its coverage counters.
+set(MAYAHYDRA_COVERAGE_FLUSH_SOURCE "${CMAKE_CURRENT_LIST_DIR}/mayaHydraCoverageFlush.cpp")
+
 set(MSVC_FLAGS
     # we want to be as strict as possible
     /W3
@@ -220,6 +224,9 @@ function(mayaHydra_compile_config TARGET)
             PRIVATE
                 ${CLANG_DEFINITIONS}
         )
+        if (CODE_COVERAGE AND IS_WINDOWS)
+            target_sources(${TARGET} PRIVATE ${MAYAHYDRA_COVERAGE_FLUSH_SOURCE})
+        endif()
     elseif(IS_MSVC)
         target_compile_options(${TARGET} 
             PRIVATE

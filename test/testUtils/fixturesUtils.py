@@ -211,6 +211,16 @@ def runTests(globals_dict, stream=sys.__stderr__,
         _log("MayaHydra: coverage timing pre-quit (dt={:.3f}s)".format(
             time.monotonic() - coverage_start))
 
+    # Flush before the hard-exit watchdog is scheduled, so that it cannot
+    # terminate the process in the middle of a .profraw write.
+    if coverage_enabled and sys.platform == "win32":
+        try:
+            if cmds.pluginInfo("mayaHydra", query=True, loaded=True):
+                flushed = cmds.mayaHydraTesting(flushCoverage=True)
+                _log("MayaHydra: coverage flushed {} module(s)".format(flushed))
+        except Exception as e:
+            _log("MayaHydra: coverage flush failed: {}".format(e))
+
     # Hard-exit watchdog: fires _forceMayaHostProcessExit if the forced exit
     # below stalls.
     hard_exit_delay = int(os.environ.get(
