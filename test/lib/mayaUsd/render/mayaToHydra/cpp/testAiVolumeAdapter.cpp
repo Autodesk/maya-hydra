@@ -71,6 +71,38 @@ std::pair<HdSceneIndexBaseRefPtr, SdfPath> FindVolumePrim(const std::string& sha
     return { mayaSceneIndex, found.front().primPath };
 }
 
+// The prims whose path contains \p shapeName, with their types, in each terminal scene index and
+// its MayaHydraSceneIndex, to tell in a failure message whether the volume is missing or has
+// another type.
+std::string DescribeShapePrims(const std::string& shapeName)
+{
+    const FindPrimPredicate containsShape
+        = [&shapeName](const HdSceneIndexBasePtr&, const SdfPath& primPath) {
+              return primPath.GetAsString().find(shapeName) != std::string::npos;
+          };
+    std::string description;
+    const auto describe = [&](const char* label, const HdSceneIndexBaseRefPtr& sceneIndex) {
+        description += std::string("\n") + label + ":";
+        const PrimEntriesVector found = SceneIndexInspector(sceneIndex).FindPrims(containsShape);
+        if (found.empty()) {
+            description += " no prims";
+        }
+        for (const PrimEntry& entry : found) {
+            description += "\n  " + entry.primPath.GetAsString() + " ("
+                + entry.prim.primType.GetString() + ")";
+        }
+    };
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    description += "\n" + std::to_string(sceneIndices.size()) + " terminal scene indices";
+    for (const HdSceneIndexBaseRefPtr& terminalSceneIndex : sceneIndices) {
+        describe("terminal scene index", terminalSceneIndex);
+        if (HdSceneIndexBaseRefPtr mayaSceneIndex = FindMayaHydraSceneIndex(terminalSceneIndex)) {
+            describe("MayaHydraSceneIndex", mayaSceneIndex);
+        }
+    }
+    return description;
+}
+
 } // namespace
 
 // What: the volume prim binds one openvdbAsset field prim per grid, reading the current frame's
@@ -92,7 +124,8 @@ TEST(AiVolumeAdapter, fields)
     }
 
     const auto [sceneIndex, volumePath] = FindVolumePrim(shapeName);
-    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found";
+    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found"
+                            << DescribeShapePrims(shapeName);
     const HdSceneIndexPrim volumePrim = sceneIndex->GetPrim(volumePath);
 
     const HdVolumeFieldBindingSchema bindings
@@ -142,7 +175,8 @@ TEST(AiVolumeAdapter, standardVolumeMaterial)
     const float       expectedDensity = std::stof(argv[1]);
 
     const auto [sceneIndex, volumePath] = FindVolumePrim(shapeName);
-    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found";
+    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found"
+                            << DescribeShapePrims(shapeName);
     const HdSceneIndexPrim volumePrim = sceneIndex->GetPrim(volumePath);
 
     const HdMaterialBindingSchema binding
@@ -195,7 +229,8 @@ TEST(AiVolumeAdapter, noVolumeMaterial)
     const std::string shapeName = GetShapeNameFromFullPath(argv[0]);
 
     const auto [sceneIndex, volumePath] = FindVolumePrim(shapeName);
-    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found";
+    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found"
+                            << DescribeShapePrims(shapeName);
     const SdfPath materialPath = volumePath.AppendChild(kVolumeMaterialName);
 
     for (const SdfPath& child : sceneIndex->GetChildPrimPaths(volumePath)) {

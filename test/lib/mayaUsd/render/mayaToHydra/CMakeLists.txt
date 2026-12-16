@@ -181,7 +181,9 @@ if(MAYA_APP_VERSION VERSION_GREATER 2026)
         # V2 locator-notification path while HdArnold is active (SIGSEGV / pure virtual).
         cpp/testArnoldCustomNodes.py|depOnPlugins:mtoa|disabled:HYDRA-2415
         cpp/testArnoldCustomAttributesMayaNodes.py|depOnPlugins:mtoa
-        cpp/testAiVolumeAdapter.py|depOnPlugins:mtoa
+        # HYDRA-2809: CI does not build Flash with OpenVDB yet, so Flash does not support volume
+        # prims and the adapter publishes none. Storm supports them without OpenVDB.
+        cpp/testAiVolumeAdapter.py|depOnPlugins:mtoa|disabledOn:HdFlash:HYDRA-2809
         # HYDRA-2809: CI does not build Flash with OpenVDB yet, and the test has no baselines.
         testAiVolumeRender.py|depOnPlugins:mtoa|disabled:HYDRA-2809
     )
