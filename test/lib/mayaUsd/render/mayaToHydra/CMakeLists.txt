@@ -83,6 +83,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testUsdDeleteCamera.py
     testUsdIncludedPurposes.py
     testUsdInheritsSpecializes.py
+    testPassFilteringGeomSubsets.py
 	#Disabled tests on OSX
     testPointInstancingWireframeHighlight.py|disabledOn:osx:HYDRA-1127|disabledOn:usd2611:HYDRA-2757 # HYDRA-1127 : refinedWire not working on OSX | HYDRA-2757 : fails on USD 26.11
     testGeomSubsetsWireframeHighlight.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
@@ -330,6 +331,7 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     testSmoothMaterials.py
     testExternalShapeAdapter.py
     testCameraTransformSyncAll.py
+    testPassFilteringGeomSubsets.py
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py
