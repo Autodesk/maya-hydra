@@ -54,7 +54,7 @@ public:
     /// \p hgi When Vulkan or Metal, the fence is a no-op. When GL or null, a GL sync
     /// object is created. Never returns null: with no context current
     /// glFenceSync returns 0 and the fence comes back invalid instead.
-    static std::shared_ptr<RenderThreadFence> CreateAndSignal(pxr::Hgi* hgi = nullptr);
+    static std::shared_ptr<RenderThreadFence> CreateAndSignal(PXR_NS::Hgi* hgi = nullptr);
 
     ~RenderThreadFence();
 
