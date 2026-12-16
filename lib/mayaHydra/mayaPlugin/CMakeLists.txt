@@ -72,6 +72,14 @@ if (MAYA_HAS_VIEW_SELECTED_OBJECT_API)
     )
 endif()
 
+# The per-viewport motion blur toggle (M3dView::motionBlur).
+if (MAYA_HAS_VIEW_MOTION_BLUR_API)
+    target_compile_definitions(${TARGET_NAME}
+        PRIVATE
+            MAYA_HAS_VIEW_MOTION_BLUR_API=1
+    )
+endif()
+
 # plugin.cpp registers the render item override creator through Maya's private
 # render-item override API.
 if (MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)

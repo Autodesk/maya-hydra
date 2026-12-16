@@ -65,6 +65,10 @@ render delegate. A key listed in several categories shows in the first one.
 Refine level and the display purpose settings apply to all renderers. They always show in the
 "All renderers" group and can't be placed by a layout file.
 
+The global camera shutter (`mtohMotionSampleStart` and `mtohMotionSampleEnd`) also applies to all
+renderers and always shows in the "All renderers" group, as "Global camera shutter open" and
+"Global camera shutter close". It only shows for a renderer that supports motion blur.
+
 ## Troubleshooting
 
 A file that isn't valid JSON or doesn't match the format is skipped with a warning naming the

@@ -103,7 +103,7 @@ float _ComputeLinearExposureScale(const MDagPath& cameraShape)
 // The callbacks match the top-level plug, so the compound parents (cameraAperture, filmOffset,
 // shake) must be listed for changes to their children to be detected.
 const char* const kCameraParamAttributeNames[] = {
-    "nearClipPlane", "farClipPlane", "shutterAngle", "focusDistance", "focalLength",
+    "nearClipPlane", "farClipPlane", "focusDistance", "focalLength",
     "fStop", "cameraAperture", "horizontalFilmAperture", "verticalFilmAperture",
     "lensSqueezeRatio", "shakeEnabled", "filmOffset", "horizontalFilmOffset",
     "verticalFilmOffset", "shake", "horizontalShake", "verticalShake", "filmFit",
@@ -113,30 +113,48 @@ const char* const kCameraParamAttributeNames[] = {
 #endif
 };
 
-void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
+// Dirties the camera params. dirtyPrimvars() is intentional: cameras are sprims but support
+// extension-attribute primvars (custom Maya attrs translated as constant primvars). The broad
+// primvars locator ensures those are re-pulled alongside the camera schema.
+void _dirtyCameraParams(MayaHydraCameraAdapter* adapter)
 {
-    TF_UNUSED(node);
-    auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if (plug.isChild()) {
-        return;
-    }
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    // Only handle driven plugs here; direct setAttr changes are handled in the
-    // attribute-changed callback to avoid duplicate dirty notifications.
-    if (!topPlug.isConnected()) {
-        return;
-    }
+    MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
+}
+
+// Dirties what a value change of \p topPlug affects: the camera params, or the primvars for an
+// extension or dynamic attribute. An attribute added, removed or renamed dirties the same.
+void _dirtyCameraForValueChange(MayaHydraCameraAdapter* adapter, const MPlug& topPlug)
+{
     if (MayaHydraAdapter::IsParamAttribute(
             topPlug,
             MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
-        MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
+        _dirtyCameraParams(adapter);
     } else {
         adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
     }
 }
 
-// Fires on attribute value changes and DG structure changes (add/remove/rename). Ensures
-// extension attrs like aiUScale trigger primvar dirty, and undo/redo of addAttr refreshes primvars.
+// Handles every attribute value change, driven or set directly. Dragging an Attribute Editor
+// slider sends node-dirty at every step but attribute-changed only when the mouse is released
+// (HYDRA-2778), and a setAttr sends both, so value changes are only handled here. Maya sends
+// this message before it stores a new value, and a driven plug can be driven by a value that is
+// not stored yet either, so the dirty is always deferred (see
+// MayaHydraSceneIndex::DeferDirtyScope): nothing reads Maya during dirty propagation.
+void _cameraPlugDirty(MObject& node, MPlug& plug, void* clientData)
+{
+    TF_UNUSED(node);
+    auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
+    const MPlug topPlug = MayaHydra::GetTopPlug(plug);
+    const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
+    _dirtyCameraForValueChange(adapter, topPlug);
+}
+
+// A setAttr sends this message once the value is stored: send what _cameraPlugDirty deferred.
+// When nothing is deferred, an attribute-changed message nested in this set already sent it,
+// before this value was stored (see MayaHydraSceneIndex::FlushDeferredDirty): dirty for this plug
+// now.
+// Otherwise only handles the DG structure changes node-dirty doesn't report: an attribute added,
+// removed or renamed (e.g. undo/redo of addAttr on an extension attribute such as aiUScale).
 void _cameraAttributeChanged(
     MNodeMessage::AttributeMessage msg,
     MPlug&                        plug,
@@ -145,27 +163,14 @@ void _cameraAttributeChanged(
 {
     TF_UNUSED(otherPlug);
     auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
-    if (!MayaHydraAdapter::AttributeMessageAffectsExtensionPrimvars(msg)) {
+    if ((msg & MNodeMessage::kAttributeSet)
+        && !adapter->GetMayaHydraSceneIndex()->FlushDeferredDirty(adapter->GetID())) {
+        _dirtyCameraForValueChange(adapter, MayaHydra::GetTopPlug(plug));
+    }
+    if (!MayaHydraAdapter::IsAttributeStructureMessage(msg)) {
         return;
     }
-    MPlug topPlug = MayaHydra::GetTopPlug(plug);
-    // Driven plug changes are handled by the node-dirty callback.
-    if (topPlug.isConnected()) {
-        return;
-    }
-    if (MayaHydraAdapter::IsParamAttribute(
-            topPlug,
-            MayaHydraAdapter::GetParamAttributeSet(kCameraParamAttributeNames))) {
-        // dirtyPrimvars() is intentional: cameras are sprims but support extension-attribute
-        // primvars (custom Maya attrs translated as constant primvars). The broad primvars
-        // locator ensures those are re-pulled alongside the camera schema.
-        MayaHydra::DirtyNotifier(adapter).dirtyCameraParams().dirtyPrimvars();
-        return;
-    }
-    if (!adapter->ShouldMarkPrimvarDirtyForAttributeChange(topPlug)) {
-        return;
-    }
-    adapter->MaybeMarkPrimvarDirtyForAttributeChange(topPlug);
+    _dirtyCameraForValueChange(adapter, MayaHydra::GetTopPlug(plug));
 }
 
 TF_DEFINE_PRIVATE_TOKENS(
@@ -353,21 +358,12 @@ VtValue MayaHydraCameraAdapter::GetCameraParamValue(const TfToken& paramName)
         return VtValue(GfRange1f(float(cameraNear), float(cameraFar)));
     }
     if (paramName == HdCameraTokens->shutterOpen || paramName == HdCameraTokens->shutterClose) {
-        // No motion samples, instantaneous shutter
-        if (!GetMayaHydraSceneIndex()->GetParams().motionSamplesEnabled())
-            return VtValue(double(0));
-        // The shutter angle shortens the motion sample offsets toward the
-        // current frame, so the shutter keeps their placement around it:
-        // [-1, 1] at 180 degrees is [-0.5, 0.5], and [0, 1] is [0, 0.5].
-        const auto shutterAngle = camera.shutterAngle(&status);
-        if (hadError(status))
-            return {};
-        auto constexpr maxRadians = M_PI * 2.0;
-        const double openFraction = std::min(std::max(0.0, shutterAngle), maxRadians) / maxRadians;
-        const GfInterval interval = GetMayaHydraSceneIndex()->GetCurrentTimeSamplingInterval();
-        const double offset = paramName == HdCameraTokens->shutterOpen ? interval.GetMin()
-                                                                       : interval.GetMax();
-        return VtValue(offset * openFraction);
+        // For now, we use the global shutter. We will support per-camera shutter later.
+        // TBD if we will use Maya's shutterAngle or new fields like shutterOpen/Close.
+        const auto& params = GetMayaHydraSceneIndex()->GetParams();
+        return VtValue(double(
+            paramName == HdCameraTokens->shutterOpen ? params.motionSampleStart
+                                                     : params.motionSampleEnd));
     }
 
     if (paramName == HdCameraTokens->projection) {

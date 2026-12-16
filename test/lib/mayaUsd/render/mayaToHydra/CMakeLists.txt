@@ -24,6 +24,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testSceneStat.py|disabledOn:HdFlash:HYDRA-2670 # HYDRA-2670 : Scene statistics report 1 primitive instead of 3
     testImageDiffing.py
     testMtohCommand.py
+    testMotionBlurPerViewport.py
     testBasicRender.py
     testDagChanges.py
     testMeshes.py|disabledOn:HdFlash:HYDRA-2665 # HYDRA-2665 : Inconsistent number of prims reported
@@ -45,6 +46,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     # Enabled on Maya 2027 Windows and Linux, disabled elsewhere.
     testMayaLights.py|disabledOn:maya2026:HYDRA-1940|disabledOn:mayaGt2027:HYDRA-1940|disabledOn:maya2027,osx:HYDRA-1940
     testUSDLights.py
+    testInteractiveParamEdits.py
     testUsdAreaLightGizmos.py
     testUVandUDIM.py|disabled:HYDRA-2709,AGP-734 # This test fails everywhere as of 2026-11-05, but when AGP-734 is fixed convert to disabledOn:mayaLe2027:HYDRA-2709.
 	testPurposeRenderTag.py
@@ -270,6 +272,8 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE
     testMayaComponentsPicking.py|disabledOn:osx:HYDRA-1882 # HYDRA-1882 : Crash in HdxOitResolveTask on OSX | HYDRA-2605 : Component overlays are not carried by the render item override
     testUnneededHighlightWire.py # A render item override carrier's wire is always translated, then hidden
     testCustomMaterial.py # Covers the custom vertex buffer to primvar translation of the stock render item path
+    testVertexColors.py # Covers the kColor vertex stream to vertexColor primvar translation of the stock render item path
+    testVertexColorsMaterialX.py|depOnPlugins:lookdevx # Covers the MaterialX geomcolor to vertexColor primvar translation
 )
 
 # Every interactive test runs in both selection highlighting modes: the primary

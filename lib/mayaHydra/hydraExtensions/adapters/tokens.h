@@ -91,6 +91,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 	(MayaHydraStippleShader)                  \
     (MayaHydraSolidColorShader)               \
     (tangents)                                \
+    (vertexColor)                             \
     (mayaCustomDagNode)                       \
     (mayaNode)                                \
     (mayaTypeName)                            \

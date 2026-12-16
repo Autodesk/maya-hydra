@@ -18,6 +18,7 @@
 # MAYA_HAS_VIEW_SELECTED_OBJECT_API Presence of M3dView::viewSelectedObject
 # MAYA_HAS_MVS_CHANGED_WIREFRAME_COLOR_API Presence of MDataServerOperation::MViewportScene::MVS_changedWireframeColor
 # MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE Presence of the private render-item override API (MPxRenderItemOverridePrivate.h)
+# MAYA_HAS_VIEW_MOTION_BLUR_API Presence of M3dView::motionBlur (modelEditor -motionBlur)
 # MAYA_LINUX_BUILT_WITH_CXX11_ABI Maya Linux was built with new cxx11 ABI.
 # MAYA_MACOSX_BUILT_WITH_UB2 Maya OSX was built with Universal Binary 2.
 # MAYA_MACOSX_BUILT_WITH_ARM64 Maya OSX was built with arm64 only.
@@ -345,6 +346,16 @@ if(MAYA_INCLUDE_DIRS AND EXISTS "${MAYA_INCLUDE_DIR}/maya/M3dView.h")
     if(MAYA_HAS_API)
         set(MAYA_HAS_VIEW_SELECTED_OBJECT_API TRUE CACHE INTERNAL "hasViewSelectedObject")
         message(STATUS "M3dView has viewSelectedObject API")
+    endif()
+endif()
+
+# The per-viewport motion blur toggle (modelEditor -motionBlur), read by the render override.
+set(MAYA_HAS_VIEW_MOTION_BLUR_API FALSE CACHE INTERNAL "hasViewMotionBlur")
+if(MAYA_INCLUDE_DIRS AND EXISTS "${MAYA_INCLUDE_DIR}/maya/M3dView.h")
+    file(STRINGS ${MAYA_INCLUDE_DIR}/maya/M3dView.h MAYA_HAS_API REGEX "motionBlur")
+    if(MAYA_HAS_API)
+        set(MAYA_HAS_VIEW_MOTION_BLUR_API TRUE CACHE INTERNAL "hasViewMotionBlur")
+        message(STATUS "M3dView has motionBlur API")
     endif()
 endif()
 

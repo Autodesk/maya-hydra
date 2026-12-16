@@ -17,9 +17,12 @@
 
 #include <mayaHydraLib/adapters/cameraAdapter.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
+#include <mayaHydraLib/sceneIndex/mayaViewportSceneIndex.h>
 
 #include <pxr/imaging/hd/cameraSchema.h>
+#include <pxr/base/gf/vec2d.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/tokens.h>
 
 #include <maya/MGlobal.h>
@@ -175,7 +178,7 @@ TEST(CameraPrimvars, FocalLengthUpdateNoDuplicatePrimvarsDirty)
 TEST(CameraPrimvars, ParamAttributesMatchGetLogic)
 {
     static const std::vector<std::string> kAttrsUsedInGetLogic = {
-        "nearClipPlane", "farClipPlane", "shutterAngle", "focusDistance", "focalLength",
+        "nearClipPlane", "farClipPlane", "focusDistance", "focalLength",
         "fStop", "horizontalFilmAperture", "verticalFilmAperture", "lensSqueezeRatio",
         "shakeEnabled", "horizontalFilmOffset", "horizontalShake", "verticalFilmOffset",
         "verticalShake", "filmFit", "depthOfField", "aiEnableDOF", "aiFocusDistance",
@@ -254,7 +257,88 @@ T ReadCameraSampledValue(
     return v.IsHolding<T>() ? v.UncheckedGet<T>() : T();
 }
 
+// Reads the camera's focal length from the prim's data source at the time of each camera dirty
+// notice, the way an observer that re-reads a prim as soon as it is dirtied does (Flash re-reads
+// cameras and lights in _PrimsDirtied).
+class SynchronousFocalLengthObserver : public HdSceneIndexObserver
+{
+public:
+    SynchronousFocalLengthObserver(HdSceneIndexBaseRefPtr sceneIndex, const SdfPath& primPath)
+        : _sceneIndex(sceneIndex)
+        , _primPath(primPath)
+    {
+        _sceneIndex->AddObserver(HdSceneIndexObserverPtr(this));
+    }
+    ~SynchronousFocalLengthObserver() override
+    {
+        _sceneIndex->RemoveObserver(HdSceneIndexObserverPtr(this));
+    }
+
+    const std::vector<float>& GetReads() const { return _reads; }
+
+    void PrimsAdded(const HdSceneIndexBase&, const AddedPrimEntries&) override { }
+    void PrimsRemoved(const HdSceneIndexBase&, const RemovedPrimEntries&) override { }
+    void PrimsRenamed(const HdSceneIndexBase&, const RenamedPrimEntries&) override { }
+    void PrimsDirtied(const HdSceneIndexBase& sender, const DirtiedPrimEntries& entries) override
+    {
+        for (const auto& entry : entries) {
+            if (entry.primPath != _primPath
+                || !entry.dirtyLocators.Intersects(HdCameraSchema::GetDefaultLocator())) {
+                continue;
+            }
+            const HdSceneIndexPrim prim = sender.GetPrim(_primPath);
+            const HdCameraSchema   schema = HdCameraSchema::GetFromParent(prim.dataSource);
+            if (schema && schema.GetFocalLength()) {
+                _reads.push_back(schema.GetFocalLength()->GetTypedValue(0.0f));
+            }
+        }
+    }
+
+private:
+    HdSceneIndexBaseRefPtr _sceneIndex;
+    const SdfPath          _primPath;
+    std::vector<float>     _reads;
+};
+
 } // namespace
+
+// What: a camera param change must not be announced before the new value can be read
+//       (HYDRA-2778). Maya sends node-dirty before it stores a plug set directly, so dirtying
+//       from node-dirty would make a synchronous reader see the previous value.
+// How: observe the camera prim; setAttr focalLength; compare what the observer read while the
+//      dirty notice was delivered with the value read once the set is complete.
+// Expect: the camera is dirtied at least once, and every synchronous read equals the new value.
+TEST(CameraPrimvars, ParamValueIsReadableWhenDirtied)
+{
+    const std::string cameraShapeFull = GetOptionVarOrDefault(kCameraShapeOptionVar, kCameraShapeFallback);
+    const std::string shapeNamePart = GetShapeNameFromFullPath(cameraShapeFull);
+
+    SdfPath cameraPrimPath;
+    HdSceneIndexBaseRefPtr sceneIndex = FindSceneIndexWithCamera(shapeNamePart, &cameraPrimPath);
+    ASSERT_TRUE(sceneIndex) << "Camera prim not found in scene index";
+    auto mayaSceneIndex = FindMayaHydraSceneIndex(sceneIndex);
+    ASSERT_TRUE(mayaSceneIndex) << "MayaHydraSceneIndex not found in scene index tree";
+
+    // Start from a known value, then flush, so the next set is the only pending change.
+    MGlobal::executeCommand(("setAttr \"" + cameraShapeFull + ".focalLength\" 35").c_str());
+    MGlobal::executeCommand("refresh");
+    const float oldValue = ReadCameraSampledValue<float>(
+        sceneIndex, cameraPrimPath, HdCameraSchemaTokens->focalLength);
+
+    SynchronousFocalLengthObserver observer(mayaSceneIndex, cameraPrimPath);
+    MGlobal::executeCommand(("setAttr \"" + cameraShapeFull + ".focalLength\" 100").c_str());
+    MGlobal::executeCommand("refresh");
+    const float newValue = ReadCameraSampledValue<float>(
+        sceneIndex, cameraPrimPath, HdCameraSchemaTokens->focalLength);
+
+    ASSERT_NE(oldValue, newValue) << "The test needs the focal length to change";
+    ASSERT_FALSE(observer.GetReads().empty()) << "The camera was never dirtied";
+    for (const float read : observer.GetReads()) {
+        EXPECT_FLOAT_EQ(read, newValue)
+            << "The camera was dirtied before the new focal length could be read (read " << read
+            << ", previous value " << oldValue << ")";
+    }
+}
 
 // What: DOF camera attrs published on HdCameraSchema round-trip through scene index.
 // How: read focusDistance/fStop/depthOfField; toggle depthOfField off.
@@ -535,3 +619,251 @@ TEST(CameraPrimvars, ExposureMatchesUsdCamera)
     EXPECT_FLOAT_EQ(ReadLinearExposureScale(mayaSceneIndex, mayaCameraPrimPath), 2.0f);
 }
 #endif // PXR_VERSION >= 2505
+
+namespace {
+
+const char* kShutterUsdCameraPrimNameOptionVar = "mhShutterUsdCameraPrimName";
+const char* kAuthoredShutterUsdCameraPrimNameOptionVar = "mhAuthoredShutterUsdCameraPrimName";
+// The model panel looking through the test camera, drawn by a renderer that supports motion blur.
+const char* kShutterPanelOptionVar = "mhShutterPanel";
+// The two Maya cameras of the ShutterPerViewport test.
+const char* kShutterCamera1ShapeOptionVar = "mhShutterCamera1Shape";
+const char* kShutterCamera2ShapeOptionVar = "mhShutterCamera2Shape";
+
+void SetPanelMotionBlur(const std::string& panel, bool on)
+{
+    MGlobal::executeCommand(
+        ("modelEditor -e -motionBlur " + std::string(on ? "1 " : "0 ") + panel).c_str());
+    MGlobal::executeCommand("refresh -force");
+}
+
+// Sets the global shutter as the render settings controls do: the render override reads the
+// attributes again on 'mayaHydra -updateRenderGlobals'.
+void SetGlobalShutter(double open, double close)
+{
+    MGlobal::executeCommand(
+        ("setAttr defaultRenderGlobals.mtohMotionSampleStart " + std::to_string(open)).c_str());
+    MGlobal::executeCommand("mayaHydra -updateRenderGlobals mtohMotionSampleStart");
+    MGlobal::executeCommand(
+        ("setAttr defaultRenderGlobals.mtohMotionSampleEnd " + std::to_string(close)).c_str());
+    MGlobal::executeCommand("mayaHydra -updateRenderGlobals mtohMotionSampleEnd");
+    MGlobal::executeCommand("refresh");
+}
+
+// The terminal scene index and the path of the camera prim whose name contains primName.
+HdSceneIndexBaseRefPtr FindTerminalSceneIndexWithCamera(const std::string& primName, SdfPath* outPath)
+{
+    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
+    if (sceneIndices.empty()) {
+        return nullptr;
+    }
+    const auto             predicate = CreatePrimPredicate(primName, HdPrimTypeTokens->camera);
+    HdSceneIndexBaseRefPtr sceneIndex = FindTerminalSceneIndexWithPrim(sceneIndices, predicate);
+    if (!sceneIndex) {
+        return nullptr;
+    }
+    SceneIndexInspector inspector(sceneIndex);
+    PrimEntriesVector   foundPrims = inspector.FindPrims(predicate, 1);
+    if (foundPrims.empty()) {
+        return nullptr;
+    }
+    *outPath = foundPrims.front().primPath;
+    return sceneIndex;
+}
+
+} // namespace
+
+// What: MayaViewportSceneIndex gives each camera the shutter it is drawn with.
+// How: two Maya cameras, which MayaHydraSceneIndex produces with the global shutter -0.5 / 0.5.
+// The test panel has motion blur off, so the render override blurs neither. Change which camera
+// each of two made-up viewports blurs on the live MayaViewportSceneIndex.
+// Expect: a camera that does not blur reads 0 / 0. A camera that blurs reads its producer's
+// shutter. A camera blurs while any viewport blurs it. Each change dirties exactly the cameras
+// whose shutter changes.
+TEST(CameraPrimvars, ShutterPerViewport)
+{
+    const SceneIndicesVector& terminalSceneIndices = GetTerminalSceneIndices();
+    ASSERT_FALSE(terminalSceneIndices.empty());
+    MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr viewportSceneIndex;
+    for (const auto& terminalSceneIndex : terminalSceneIndices) {
+        viewportSceneIndex = TfDynamic_cast<MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr>(
+            findSceneIndexInTree(terminalSceneIndex, [](const HdSceneIndexBaseRefPtr& sceneIndex) {
+                return bool(TfDynamic_cast<MAYAHYDRA_NS::MayaViewportSceneIndexRefPtr>(sceneIndex));
+            }));
+        if (viewportSceneIndex) {
+            break;
+        }
+    }
+    ASSERT_TRUE(viewportSceneIndex) << "MayaViewportSceneIndex not found";
+
+    // Find the cameras in the terminal scene index. A SceneIndexInspector on
+    // viewportSceneIndex would make its first weak pointer here, the leftover then outlives
+    // the mayaHydraCppTests plugin and crashes the next chain teardown once the plugin is unloaded.
+    const auto findCamera = [&](const char* optionVar, const char* fallback) {
+        SdfPath path;
+        FindTerminalSceneIndexWithCamera(
+            GetShapeNameFromFullPath(GetOptionVarOrDefault(optionVar, fallback)), &path);
+        return path;
+    };
+    const SdfPath cam1Path = findCamera(kShutterCamera1ShapeOptionVar, "shutterCam1Shape");
+    const SdfPath cam2Path = findCamera(kShutterCamera2ShapeOptionVar, "shutterCam2Shape");
+    ASSERT_FALSE(cam1Path.IsEmpty()) << "First camera prim not found";
+    ASSERT_FALSE(cam2Path.IsEmpty()) << "Second camera prim not found";
+    ASSERT_NE(cam1Path, cam2Path);
+
+    const auto readShutter = [&](const SdfPath& path) {
+        return GfVec2d(
+            ReadCameraSampledValue<double>(
+                viewportSceneIndex, path, HdCameraSchemaTokens->shutterOpen),
+            ReadCameraSampledValue<double>(
+                viewportSceneIndex, path, HdCameraSchemaTokens->shutterClose));
+    };
+    const HdDataSourceLocator shutterOpenLocator(
+        HdCameraSchemaTokens->camera, HdCameraSchemaTokens->shutterOpen);
+    const auto dirtiedCameras = [&](const SceneIndexNotificationsAccumulator& accumulator) {
+        SdfPathSet paths;
+        for (const auto& entry : accumulator.GetDirtiedPrimEntries()) {
+            if (entry.dirtyLocators.Intersects(shutterOpenLocator)) {
+                paths.insert(entry.primPath);
+            }
+        }
+        return paths;
+    };
+
+    // No camera blurs by default.
+    EXPECT_EQ(readShutter(cam1Path), GfVec2d(0.0, 0.0));
+    EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.0, 0.0));
+
+    {
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", cam1Path);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", cam2Path);
+        EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam1Path, cam2Path }));
+    }
+
+    {
+        // Setting the same camera again changes nothing.
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", cam1Path);
+        EXPECT_TRUE(dirtiedCameras(accumulator).empty());
+    }
+    EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
+    EXPECT_EQ(readShutter(cam2Path), GfVec2d(-0.5, 0.5));
+
+    {
+        // viewB switches to the camera viewA blurs: only the camera it leaves changes.
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", cam1Path);
+        EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam2Path }));
+    }
+    EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
+    EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.0, 0.0));
+
+    {
+        // viewA stops blurring, but viewB still blurs the shared camera.
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewA", SdfPath());
+        EXPECT_TRUE(dirtiedCameras(accumulator).empty());
+    }
+    EXPECT_EQ(readShutter(cam1Path), GfVec2d(-0.5, 0.5));
+
+    {
+        // The last viewport stops blurring it.
+        SceneIndexNotificationsAccumulator accumulator(viewportSceneIndex);
+        viewportSceneIndex->SetMotionBlurredCamera("viewB", SdfPath());
+        EXPECT_EQ(dirtiedCameras(accumulator), SdfPathSet({ cam1Path }));
+    }
+    EXPECT_EQ(readShutter(cam1Path), GfVec2d(0.0, 0.0));
+    EXPECT_EQ(readShutter(cam2Path), GfVec2d(0.0, 0.0));
+}
+
+// What: a Maya camera gets the global shutter while a panel looking through it has motion blur
+// on, and 0 / 0 otherwise.
+// How: the Python side makes the test panel look through the camera, with a renderer that
+// supports motion blur. Turn the panel's motion blur on, change the global shutter, turn it off.
+// Expect: 0 / 0, then -0.5 / 0.5, then the new global values, then 0 / 0 again, each change
+// dirtying the camera shutter.
+TEST(CameraPrimvars, ShutterFollowsPanelMotionBlur)
+{
+    const std::string cameraShapeFull
+        = GetOptionVarOrDefault(kCameraShapeOptionVar, kCameraShapeFallback);
+    const std::string panel = GetOptionVarOrDefault(kShutterPanelOptionVar, "modelPanel4");
+    SdfPath           cameraPrimPath;
+    HdSceneIndexBaseRefPtr sceneIndex = FindTerminalSceneIndexWithCamera(
+        GetShapeNameFromFullPath(cameraShapeFull), &cameraPrimPath);
+    ASSERT_TRUE(sceneIndex) << "Camera prim not found in scene index";
+
+    const auto readShutter = [&]() {
+        return GfVec2d(
+            ReadCameraSampledValue<double>(
+                sceneIndex, cameraPrimPath, HdCameraSchemaTokens->shutterOpen),
+            ReadCameraSampledValue<double>(
+                sceneIndex, cameraPrimPath, HdCameraSchemaTokens->shutterClose));
+    };
+    const HdDataSourceLocator shutterOpenLocator(
+        HdCameraSchemaTokens->camera, HdCameraSchemaTokens->shutterOpen);
+    const auto dirtiesShutter = [&](const SceneIndexNotificationsAccumulator& accumulator) {
+        const auto& entries = accumulator.GetDirtiedPrimEntries();
+        return std::any_of(entries.begin(), entries.end(), [&](const auto& entry) {
+            return entry.primPath == cameraPrimPath
+                && entry.dirtyLocators.Intersects(shutterOpenLocator);
+        });
+    };
+
+    EXPECT_EQ(readShutter(), GfVec2d(0.0, 0.0));
+
+    {
+        SceneIndexNotificationsAccumulator accumulator(sceneIndex);
+        SetPanelMotionBlur(panel, true);
+        EXPECT_TRUE(dirtiesShutter(accumulator))
+            << "Turning motion blur on did not dirty the shutter";
+    }
+    EXPECT_EQ(readShutter(), GfVec2d(-0.5, 0.5));
+
+    {
+        SceneIndexNotificationsAccumulator accumulator(sceneIndex);
+        SetGlobalShutter(-0.25, 0.75);
+        EXPECT_TRUE(dirtiesShutter(accumulator))
+            << "Changing the global shutter did not dirty the shutter";
+    }
+    EXPECT_EQ(readShutter(), GfVec2d(-0.25, 0.75));
+
+    SetGlobalShutter(-0.5, 0.5);
+    {
+        SceneIndexNotificationsAccumulator accumulator(sceneIndex);
+        SetPanelMotionBlur(panel, false);
+        EXPECT_TRUE(dirtiesShutter(accumulator))
+            << "Turning motion blur off did not dirty the shutter";
+    }
+    EXPECT_EQ(readShutter(), GfVec2d(0.0, 0.0));
+}
+
+// What: a USD camera no panel looks through does not blur, even if it authors a shutter.
+// How: the Python side makes two USD cameras, one with shutter:open/close authored. Turn motion
+// blur on in the test panel, which looks through another camera.
+// Expect: both USD cameras read 0 / 0.
+TEST(CameraPrimvars, UsdCamerasNotViewedHaveNoShutter)
+{
+    const std::string plainName
+        = GetOptionVarOrDefault(kShutterUsdCameraPrimNameOptionVar, "usdShutterCam");
+    const std::string authoredName = GetOptionVarOrDefault(
+        kAuthoredShutterUsdCameraPrimNameOptionVar, "usdAuthoredShutterCam");
+    const std::string panel = GetOptionVarOrDefault(kShutterPanelOptionVar, "modelPanel4");
+
+    SdfPath                plainPath;
+    SdfPath                authoredPath;
+    HdSceneIndexBaseRefPtr plainSceneIndex = FindTerminalSceneIndexWithCamera(plainName, &plainPath);
+    HdSceneIndexBaseRefPtr authoredSceneIndex
+        = FindTerminalSceneIndexWithCamera(authoredName, &authoredPath);
+    ASSERT_TRUE(plainSceneIndex) << "USD camera without a shutter not found in scene index";
+    ASSERT_TRUE(authoredSceneIndex) << "USD camera with a shutter not found in scene index";
+
+    SetPanelMotionBlur(panel, true);
+    for (const TfToken& name :
+         { HdCameraSchemaTokens->shutterOpen, HdCameraSchemaTokens->shutterClose }) {
+        EXPECT_DOUBLE_EQ(ReadCameraSampledValue<double>(plainSceneIndex, plainPath, name), 0.0);
+        EXPECT_DOUBLE_EQ(
+            ReadCameraSampledValue<double>(authoredSceneIndex, authoredPath, name), 0.0);
+    }
+    SetPanelMotionBlur(panel, false);
+}

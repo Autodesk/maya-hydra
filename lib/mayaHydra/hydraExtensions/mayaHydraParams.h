@@ -36,12 +36,29 @@ struct MayaHydraParams
     bool  guidePurpose = true;
     int   textureMemoryPerTexture = 4 * 1024 * 1024;
     int   maximumShadowMapResolution = 2048;
-    float motionSampleStart = 0;
-    float motionSampleEnd = 0;
+#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
+    // Default shutter values.
+    float motionSampleStart = -0.5f;
+    float motionSampleEnd = 0.5f;
+#else
+    // Without the per-viewport toggle, a non-zero shutter turns motion blur on.
+    // Set default shutter to closed to keep it off in new scenes.
+    float motionSampleStart = 0.0f;
+    float motionSampleEnd = 0.0f;
+#endif
     bool  displaySmoothMeshes = true;
     int   refineLevel = 0;
+    bool motionBlurRequested = false;
 
-    bool motionSamplesEnabled() const { return motionSampleStart != 0 || motionSampleEnd != 0; }
+    bool motionSamplesEnabled() const
+    {
+        const bool shutterOpen = motionSampleStart != 0 || motionSampleEnd != 0;
+#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
+        return motionBlurRequested && shutterOpen;
+#else
+        return shutterOpen;
+#endif
+    }
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
