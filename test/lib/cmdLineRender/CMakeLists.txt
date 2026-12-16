@@ -781,6 +781,17 @@ add_test(
 )
 
 set(RENDER_DESC_PATH "${CMAKE_INSTALL_PREFIX}/renderDesc")
+# HdArnoldRendererPluginRenderer.xml is at the root of the MtoA install.
+# mtoa.mod would add it to MAYA_RENDER_DESC_PATH, but this test does not
+# load MtoA as a module, so add it explicitly.  The Windows separator must be
+# escaped, otherwise the ENVIRONMENT property splits the value in two.
+if(DEFINED MTOA_LOCATION)
+    if(IS_WINDOWS)
+        string(APPEND RENDER_DESC_PATH "\;${MTOA_LOCATION}")
+    else()
+        string(APPEND RENDER_DESC_PATH ":${MTOA_LOCATION}")
+    endif()
+endif()
 
 set_tests_properties(
   registeredRenderRenderers
@@ -789,9 +800,9 @@ set_tests_properties(
     ENVIRONMENT "MAYA_RENDER_DESC_PATH=${RENDER_DESC_PATH}")
 
 # Must follow the set_tests_properties() above, which overwrites LABELS while
-# apply_labels_to_test() appends to it.  The empty string is where "|"-separated
-# tag groups would go, as on a test script file name.
-mayaHydra_parse_test_label_groups(parsed_labels "")
+# apply_labels_to_test() appends to it.  The test expects HdArnoldRendererPlugin
+# to be listed, so it depends on MtoA.
+mayaHydra_parse_test_label_groups(parsed_labels "depOnPlugins:mtoa")
 apply_labels_to_test("${parsed_labels}" registeredRenderRenderers)
 
 # Production rendering tests that require a Maya executable (mayabatch).

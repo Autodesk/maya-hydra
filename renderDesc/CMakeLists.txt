@@ -14,7 +14,6 @@
 #
 
 set(RENDER_DESC_FILES
-    HdArnoldRendererPluginRenderer.xml
     HdPrmanLoaderRendererPluginRenderer.xml
     HdStormRendererPluginRenderer.xml
 )
