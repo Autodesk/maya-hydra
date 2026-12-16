@@ -151,7 +151,7 @@ class TestUsdStagePayloadsAndReferences(mtohUtils.MayaHydraBaseTestCase): #Subcl
         from mayaUsd import lib as mayaUsdLib
         self.loadUsdPayloadScene()
         self.modifyDefaultLightIntensityByUsdVersion()
-        self.assertSnapshotClose("payloadSceneLoadedPotA.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT, self.macOSFlashImageVersion())
+        self.assertSnapshotClose("payloadSceneLoadedPotA.png", self.IMAGE_DIFF_FAIL_THRESHOLD, self.IMAGE_DIFF_FAIL_PERCENT)
        
         #Change the variant
         shapeNode = "FlowerPotShape"
