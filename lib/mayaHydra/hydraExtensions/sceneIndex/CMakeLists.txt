@@ -51,6 +51,7 @@ set(HEADERS
     mhDirtySelectionColorsSceneIndex.h
     mhExternalCameraOverrideSceneIndex.h
     mhExternalCameraResolvingSceneIndex.h
+    mhContributingSampleTimes.h
     mhRenderingColorSpaceResolvingSceneIndex.h
     mhGenerativeProceduralResolvingSceneIndex.h
 )

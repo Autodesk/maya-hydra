@@ -85,6 +85,18 @@ TF_DEFINE_PRIVATE_TOKENS(
 
 namespace {
 
+// The global camera shutter, shown in the "All renderers" group (see the preamble).
+constexpr auto _shutterOpenAnnotation
+    = "Global camera shutter open, in frames from the current frame "
+      "(mtohMotionSampleStart). Used by Maya cameras. A USD camera uses the shutter from its "
+      "stage. Motion blur is turned on per viewport.";
+constexpr auto _shutterCloseAnnotation
+    = "Global camera shutter close, in frames from the current frame "
+      "(mtohMotionSampleEnd). Used by Maya cameras. A USD camera uses the shutter from its "
+      "stage. Motion blur is turned on per viewport.";
+constexpr auto _globalShutterOpenLabel = "Global camera shutter open";
+constexpr auto _globalShutterCloseLabel = "Global camera shutter close";
+
 // Pre-amble that all option-boxes will need
 //
 constexpr auto _renderOverride_PreAmble = R"mel(
@@ -145,13 +157,29 @@ global proc mtohRenderOverride_EndGroup(int $fromAE) {
 // Settings shared by every render delegate (refine level, display purpose). Shown once in the Attribute Editor rather than under
 // each renderer, so the same attribute is not added to the editorTemplate several times. The
 // renderer "mayaHydra" addresses all renderers (see MtohViewCmd).
-global proc mtohRenderOverride_GlobalOptions(int $fromAE) {
+// $showShutter adds the global camera shutter, shown for the renderers that support motion blur.
+global proc mtohRenderOverride_GlobalOptions(int $showShutter, int $fromAE) {
     mtohRenderOverride_BeginGroup("All renderers", 0, $fromAE);
         mtohRenderOverride_AddAttribute("mayaHydra", "Subdivision refine level (mayaHydraRefinementLevel)", "mayaHydraRefinementLevel", "Refine level", $fromAE);
         mtohRenderOverride_AddAttribute("mayaHydra", "Draw prims with the proxy purpose (mayaHydraProxyPurpose)", "mayaHydraProxyPurpose", "Proxy purpose", $fromAE);
         mtohRenderOverride_AddAttribute("mayaHydra", "Draw prims with the render purpose (mayaHydraRenderPurpose)", "mayaHydraRenderPurpose", "Render purpose", $fromAE);
         mtohRenderOverride_AddAttribute("mayaHydra", "Draw prims with the guide purpose (mayaHydraGuidePurpose)", "mayaHydraGuidePurpose", "Guide purpose", $fromAE);
+        if ($showShutter) {
+            mtohRenderOverride_AddAttribute("mayaHydra", "{{shutterOpenAnnotation}}", "mtohMotionSampleStart", "{{shutterOpenLabel}}", $fromAE);
+            mtohRenderOverride_AddAttribute("mayaHydra", "{{shutterCloseAnnotation}}", "mtohMotionSampleEnd", "{{shutterCloseLabel}}", $fromAE);
+        }
     mtohRenderOverride_EndGroup($fromAE);
+}
+
+// Whether any loaded renderer supports motion blur (see <overrideName>SupportsMotionBlur).
+global proc int mtohRenderOverride_AnySupportsMotionBlur() {
+    for ($renderer in `mayaHydra -lr`) {
+        string $proc = "{{overridePrefix}}" + $renderer + "SupportsMotionBlur";
+        if (`exists $proc` && eval($proc + "()")) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 global proc mtohRenderOverride_AEAttributesCallback(string $nodeName) {
@@ -160,7 +188,7 @@ global proc mtohRenderOverride_AEAttributesCallback(string $nodeName) {
     }
 
     editorTemplate -beginLayout "Hydra Settings" -collapse 1;
-        mtohRenderOverride_GlobalOptions(1);
+        mtohRenderOverride_GlobalOptions(mtohRenderOverride_AnySupportsMotionBlur(), 1);
         for ($renderer in `mayaHydra -lr`) {
             string $displayName = `mayaHydra -getRendererDisplayName -r $renderer`;
             // A renderer's settings are only added to defaultRenderGlobals once it has drawn or
@@ -196,7 +224,7 @@ global proc {{override}}OptionBox() {
     columnLayout -adjustableColumn true;
 
     // Settings shared by all renderers come first, as in the Attribute Editor.
-    mtohRenderOverride_GlobalOptions(0);
+    mtohRenderOverride_GlobalOptions({{globalShutter}}, 0);
 
     frameLayout -label "{{hydraDisplayName}}" -collapsable true;
     columnLayout -adjustableColumn true;
@@ -865,8 +893,12 @@ bool MtohRenderGlobals::ApplySettings(
 void MtohRenderGlobals::OptionsPreamble()
 {
     // The per-renderer Options procs are named after the render override, see BuildOptionsMenu.
-    const auto preamble = TfStringReplace(
+    auto preamble = TfStringReplace(
         _renderOverride_PreAmble, "{{overridePrefix}}", MayaHydra::MTOH_RENDER_OVERRIDE_PREFIX);
+    preamble = TfStringReplace(preamble, "{{shutterOpenAnnotation}}", _shutterOpenAnnotation);
+    preamble = TfStringReplace(preamble, "{{shutterCloseAnnotation}}", _shutterCloseAnnotation);
+    preamble = TfStringReplace(preamble, "{{shutterOpenLabel}}", _globalShutterOpenLabel);
+    preamble = TfStringReplace(preamble, "{{shutterCloseLabel}}", _globalShutterCloseLabel);
     MStatus status = MGlobal::executeCommand(preamble.c_str());
     if (status) {
         return;
@@ -911,10 +943,9 @@ void MtohRenderGlobals::BuildOptionsMenu(
                             {},
                             _MangleName(desc.key, rendererDesc.rendererName).GetString() });
     }
-    const auto addMayaHydraAttr
-        = [&](const TfToken& attr, const char* label, const char* annotation) {
-              entries.push_back({ attr, label, {}, annotation, _MangleName(attr).GetString() });
-          };
+    const auto addMayaHydraAttr = [&](const TfToken& attr, const char* label, const char* annotation) {
+        entries.push_back({ attr, label, {}, annotation, _MangleName(attr).GetString() });
+    };
 
     if (rendererDesc.rendererName == MayaHydraRendererTokens->HdStormRendererPlugin) {
         addMayaHydraAttr(
@@ -931,6 +962,9 @@ void MtohRenderGlobals::BuildOptionsMenu(
             "Selection highlight",
             "Selection highlight mode (Outline or Legacy)");
     }
+    // The global camera shutter shows in the "All renderers" group of the option box of a renderer
+    // that supports motion blur.
+    const bool globalShutter = rendererDesc.supportsMotionBlur;
     if (rendererDesc.rendererName == MayaHydraRendererTokens->HdStormRendererPlugin) {
         // Checkbox, shown only where hover can work: it needs Qt for the cursor position
         // (MAYAHYDRA_HAS_QT) and the Outline mode. CreateAttributes() still creates the attribute
@@ -949,7 +983,9 @@ void MtohRenderGlobals::BuildOptionsMenu(
 
     std::stringstream ss;
     // The "All renderers" group shares the option box, so its labels count too.
-    size_t     longestLabel = std::string("Render purpose").size();
+    size_t longestLabel = std::string(
+                              globalShutter ? _globalShutterCloseLabel : "Render purpose")
+                              .size();
     const auto emitEntry = [&](const UiEntry& entry, const std::string& labelOverride) {
         const std::string& label = labelOverride.empty() ? entry.defaultLabel : labelOverride;
         longestLabel = std::max(longestLabel, label.size());
@@ -1058,6 +1094,8 @@ void MtohRenderGlobals::BuildOptionsMenu(
                                     // its settings
     optionBoxCommand
         = TfStringReplace(optionBoxCommand, "{{labelWidth}}", std::to_string(labelWidth));
+    optionBoxCommand
+        = TfStringReplace(optionBoxCommand, "{{globalShutter}}", globalShutter ? "1" : "0");
     optionBoxCommand = TfStringReplace(
         optionBoxCommand, "{{windowWidth}}", std::to_string(labelWidth + kControlsWidth));
 
@@ -1065,6 +1103,19 @@ void MtohRenderGlobals::BuildOptionsMenu(
     if (!status) {
         TF_WARN(
             "[mayaHydra] Error in render override option box command function: \n%s",
+            status.errorString().asChar());
+    }
+
+    // Maya's viewport toolbar and panel menu enable the per-viewport motion blur toggle
+    // (modelEditor -motionBlur) of a panel drawn by this override when this returns 1.
+    const auto supportsMotionBlurCommand = TfStringPrintf(
+        "global proc int %sSupportsMotionBlur() { return %d; }\n",
+        rendererDesc.overrideName.GetText(),
+        rendererDesc.supportsMotionBlur ? 1 : 0);
+    status = MGlobal::executeCommand(supportsMotionBlurCommand.c_str());
+    if (!status) {
+        TF_WARN(
+            "[mayaHydra] Error in render override motion blur capability function: \n%s",
             status.errorString().asChar());
     }
 }

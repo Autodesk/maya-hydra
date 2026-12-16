@@ -1531,8 +1531,7 @@ void MayaHydraSceneIndex::SetParams(const MayaHydraParams& params)
             },
             _shapeAdapters);
     }
-    if (oldParams.motionSampleStart != params.motionSampleStart
-        || oldParams.motionSampleEnd != params.motionSampleEnd) {
+    if (SamplingInterval(oldParams) != SamplingInterval(params)) {
         _MapAdapter<MayaHydraRenderItemAdapter>(
             [](MayaHydraRenderItemAdapter* a) {
                 if (a->HasType(HdPrimTypeTokens->mesh) || a->HasType(HdPrimTypeTokens->basisCurves)
@@ -1809,9 +1808,17 @@ SdfPath MayaHydraSceneIndex::GetPrimPath(const MDagPath& dg, bool isSprim) const
     }
 }
 
+GfInterval MayaHydraSceneIndex::SamplingInterval(const MayaHydraParams& params)
+{
+    // For now the window is the global shutter. A camera may author a wider shutter of its own.
+    return params.motionSamplesEnabled()
+        ? GfInterval(params.motionSampleStart, params.motionSampleEnd)
+        : GfInterval(0.0, 0.0);
+}
+
 GfInterval MayaHydraSceneIndex::GetCurrentTimeSamplingInterval() const
 {
-    return GfInterval(_params.motionSampleStart, _params.motionSampleEnd);
+    return SamplingInterval(_params);
 }
 
 HdRenderIndex* MayaHydraSceneIndex::GetRenderIndexPtr()

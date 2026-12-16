@@ -35,8 +35,15 @@
 #if HD_API_VERSION >= 98 // PXR_VERSION > 2605
 #include <pxr/imaging/hd/rendererCreateArgsSchema.h>
 #endif
+#include <pxr/imaging/hd/renderCapabilitiesSchema.h>
+#include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/rendererPlugin.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
+#if HD_API_VERSION >= 101
+#include <pxr/imaging/hd/sceneIndexCreateArgsSchema.h>
+#elif HD_API_VERSION >= 90
+#include <pxr/imaging/hd/sceneIndexInputArgsSchema.h>
+#endif
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
 #include <maya/MGlobal.h>
@@ -71,6 +78,26 @@ const std::unordered_map<TfToken, VtValue, TfToken::HashFunctor>& _RenderSetting
         { TfToken("hdFlash:useAsyncTextureLoading"), VtValue(false) },
     };
     return overrides;
+}
+
+bool _SupportsMotionBlur(const HdRendererPlugin& plugin, const HdRenderDelegate* delegate)
+{
+    const auto isTrue = [](const HdBoolDataSourceHandle& ds) {
+        return ds && ds->GetTypedValue(0.0f);
+    };
+    // USD 26.08 renamed GetSceneIndexInputArgs to GetSceneIndexCreateArgs/HdSceneIndexCreateArgsSchema.
+#if HD_API_VERSION >= 101
+    if (isTrue(HdSceneIndexCreateArgsSchema(plugin.GetSceneIndexCreateArgs())
+                   .GetMotionBlurSupport())) {
+        return true;
+    }
+#elif HD_API_VERSION >= 90
+    if (isTrue(HdSceneIndexInputArgsSchema(plugin.GetSceneIndexInputArgs())
+                   .GetMotionBlurSupport())) {
+        return true;
+    }
+#endif
+    return delegate && isTrue(HdRenderCapabilitiesSchema(delegate->GetCapabilities()).GetMotionBlur());
 }
 
 void _ApplyRenderSettingDefaultOverrides(HdRenderSettingDescriptorList& descriptors)
@@ -144,6 +171,7 @@ MtohInitializeRenderPlugins()
             // settings when delegate creation fails.
             HdRenderDelegate* delegate = plugin->CreateRenderDelegate();
             HdRenderSettingDescriptorList rendererSettingDescriptors;
+            const bool supportsMotionBlur = _SupportsMotionBlur(*plugin, delegate);
             if (delegate) {
                 rendererSettingDescriptors = delegate->GetRenderSettingDescriptors();
                 plugin->DeleteRenderDelegate(delegate);
@@ -160,6 +188,7 @@ MtohInitializeRenderPlugins()
                     "%sHydra %s",
                     TECHNOLOGY_PREVIEW_PREFIX,
                     PXR_NS::UsdImagingGLEngine::GetRendererDisplayName(pluginDesc.id).c_str())));
+            store.first.back().supportsMotionBlur = supportsMotionBlur;
             MtohRenderGlobals::BuildOptionsMenu(store.first.back(), settingDescriptors);
         }
 

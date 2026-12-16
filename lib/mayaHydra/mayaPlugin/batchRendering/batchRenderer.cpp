@@ -256,6 +256,9 @@ bool BatchRenderer::Initialize()
     MayaHydraParams delegateParams = _globals.delegateParams;
     delegateParams.displaySmoothMeshes = true; // This is the default.
 
+    // A batch render has no panel motion blur toggle, so motion blur is always requested.
+    delegateParams.motionBlurRequested = true;
+
     if (_mayaHydraSceneIndex) {
         _mayaHydraSceneIndex->SetParams(delegateParams);
     }
