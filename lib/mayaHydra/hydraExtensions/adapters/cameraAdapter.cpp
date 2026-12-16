@@ -24,6 +24,7 @@
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
 
 #include <pxr/base/gf/interval.h>
+#include <pxr/base/tf/scoped.h>
 #include <pxr/imaging/hd/camera.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/changeTracker.h>
@@ -102,7 +103,7 @@ float _ComputeLinearExposureScale(const MDagPath& cameraShape)
 // The callbacks match the top-level plug, so the compound parents (cameraAperture, filmOffset,
 // shake) must be listed for changes to their children to be detected.
 const char* const kCameraParamAttributeNames[] = {
-    "nearClipPlane", "farClipPlane", "shutterAngle", "focusDistance", "focalLength",
+    "nearClipPlane", "farClipPlane", "focusDistance", "focalLength",
     "fStop", "cameraAperture", "horizontalFilmAperture", "verticalFilmAperture",
     "lensSqueezeRatio", "shakeEnabled", "filmOffset", "horizontalFilmOffset",
     "verticalFilmOffset", "shake", "horizontalShake", "verticalShake", "filmFit",
@@ -234,13 +235,17 @@ void MayaHydraCameraAdapter::CreateCallbacks()
             TF_UNUSED(transformNode);
             TF_UNUSED(modified);
             auto* adapter = reinterpret_cast<MayaHydraCameraAdapter*>(clientData);
+            // Maya fires this callback when it evaluates a changed world matrix, which can happen
+            // inside _ComputeTransform(), i.e. while Hydra syncs this camera (HYDRA-2738). The
+            // matrix being read is then the new one, and dirtying the prim during the sync is
+            // both redundant and unsafe.
+            if (adapter->_computingTransform) {
+                return;
+            }
             adapter->InvalidateTransform();
-            // Tumbling moves the world matrix without touching the fStop / focusDistance
-            // plugs, so the transform locator alone would leave DOF state stale.
-            MayaHydra::DirtyNotifier(adapter)
-                .dirtyTransform()
-                .dirtyCameraParams()
-                .dirtyPrimvars();
+            // The camera params and primvars come from camera shape plugs, not from the world
+            // matrix: moving the camera only changes its transform.
+            MayaHydra::DirtyNotifier(adapter).dirtyTransform();
         },
         reinterpret_cast<void*>(this),
         &status);
@@ -267,6 +272,10 @@ VtValue MayaHydraCameraAdapter::Get(const TfToken& key) { return MayaHydraShapeA
 
 GfMatrix4d MayaHydraCameraAdapter::_ComputeTransform() const
 {
+    // Reading the matrix below can make Maya evaluate it and fire the world-matrix-modified
+    // callback synchronously, see CreateCallbacks(). Restored on every return path.
+    const TfScopedVar<bool> computingScope(_computingTransform, true);
+
     // VP2 removes the camera transform's own scale from the view matrix, so scaling that
     // transform does not change the image. Remove it here too, or the camera prim's view matrix
     // squeezes the image and no longer matches the pick, which uses VP2's view matrix.
@@ -343,23 +352,13 @@ VtValue MayaHydraCameraAdapter::GetCameraParamValue(const TfToken& paramName)
         const double cameraFar = camera.farClippingPlane();
         return VtValue(GfRange1f(float(cameraNear), float(cameraFar)));
     }
-    if (paramName == HdCameraTokens->shutterOpen) {
-        // No motion samples, instantaneous shutter
-        if (!GetMayaHydraSceneIndex()->GetParams().motionSamplesEnabled())
-            return VtValue(double(0));
-        return VtValue(double(GetMayaHydraSceneIndex()->GetCurrentTimeSamplingInterval().GetMin()));
-    }
-    if (paramName == HdCameraTokens->shutterClose) {
-        // No motion samples, instantaneous shutter
-        if (!GetMayaHydraSceneIndex()->GetParams().motionSamplesEnabled())
-            return VtValue(double(0));
-        const auto shutterAngle = camera.shutterAngle(&status);
-        if (hadError(status))
-            return {};
-        auto constexpr maxRadians = M_PI * 2.0;
-        auto shutterClose = std::min(std::max(0.0, shutterAngle), maxRadians) / maxRadians;
-        auto interval = GetMayaHydraSceneIndex()->GetCurrentTimeSamplingInterval();
-        return VtValue(double(interval.GetMin() + interval.GetSize() * shutterClose));
+    if (paramName == HdCameraTokens->shutterOpen || paramName == HdCameraTokens->shutterClose) {
+        // For now, we use the global shutter. We will support per-camera shutter later.
+        // TBD if we will use Maya's shutterAngle or new fields like shutterOpen/Close.
+        const auto& params = GetMayaHydraSceneIndex()->GetParams();
+        return VtValue(double(
+            paramName == HdCameraTokens->shutterOpen ? params.motionSampleStart
+                                                     : params.motionSampleEnd));
     }
 
     if (paramName == HdCameraTokens->projection) {

@@ -56,16 +56,13 @@
 // MayaHydra headers.
 #include <mayaHydraLib/mayaUtils.h>
 #include <mayaHydraLib/mixedUtils.h>
+#include <mayaHydraLib/mhMayaNodePathMapperRegistration.h>
 #include <mayaHydraLib/pick/mhPickHandler.h>
 #include <mayaHydraLib/pick/mhPickHit.h>
 #include <mayaHydraLib/pick/mhPickHandlerRegistry.h>
-#include <ufeExtensions/Global.h>
-
 //Flow viewport headers
 #include <flowViewport/API/fvpVersionInterface.h>
 #include <flowViewport/API/fvpDataProducerSceneIndexInterface.h>
-#include <flowViewport/selection/fvpPrefixPathMapper.h>
-#include <flowViewport/selection/fvpPathMapperRegistry.h>
 #include <flowViewport/fvpPurposeRenderTagsForPasses.h>
 #include <flowViewport/fvpDirtyNotifier.h>
 
@@ -241,8 +238,6 @@ public:
     // Callback when the footprint node is removed from model (delete)
     void removedFromModelCb();
 
-    Ufe::Path getUfePath() const;
-
     static bool IsFootPrintAttributePlug(const MPlug& plug);
     static bool IsSizeAttributePlug(const MPlug& plug);
     static bool IsColorAttributePlug(const MPlug& plug);
@@ -328,9 +323,11 @@ private:
     MCallbackId _nodeRemovedFromModelCbId{0};
 
     SdfPath _pathPrefix;
-    Ufe::Path _appPath{};
     // Releasing it unregisters our pick handler.
     MayaHydra::PickRegistrationPtr _pickRegistration;
+    // Maps our UFE path to _pathPrefix for selection highlighting, following
+    // renames and reparents.  Releasing it unregisters the path mapper.
+    MayaHydra::MayaNodePathMapperRegistration::Ptr _pathMapperRegistration;
 
     /// Hydra retained scene index holding the 2 foot print primitives.
     /// Teardown: removeDataProducerSceneIndex in removedFromModelCb() and
@@ -1127,14 +1124,6 @@ void* MhFootPrint::creator()
     return new MhFootPrint();
 }
 
-// Return the UFE path for this footprint shape.
-Ufe::Path MhFootPrint::getUfePath() const
-{
-    MDagPath dagPath;
-    TF_AXIOM(MDagPath::getAPathTo(thisMObject(), dagPath) == MS::kSuccess);
-    return Ufe::Path(UfeExtensions::dagPathToUfePathSegment(dagPath));
-}
-
 // Publish the retained scene index, pick handler, and path mapper.
 void MhFootPrint::addedToModelCb()
 {
@@ -1152,10 +1141,11 @@ void MhFootPrint::addedToModelCb()
     TF_AXIOM(_pickRegistration);
 
     // Register a path mapper to map application UFE paths to scene index paths,
-    // for selection highlighting.
-    _appPath = getUfePath();
-    auto pathMapper = std::make_shared<Fvp::PrefixPathMapper>(_appPath, _pathPrefix);
-    TF_AXIOM(Fvp::PathMapperRegistry::Instance().Register(_appPath, pathMapper));
+    // for selection highlighting.  Our UFE path can change after this call,
+    // e.g. on paste the node is first added with the DAG path of the node it
+    // was copied from, so the registration follows the node.
+    _pathMapperRegistration
+        = std::make_unique<MayaHydra::MayaNodePathMapperRegistration>(obj, _pathPrefix);
 
     {
         syncHydraFromNodeAtCurrentTime();
@@ -1172,10 +1162,8 @@ void MhFootPrint::removedFromModelCb()
         _cbTimeChangedId = 0;
     }
 
-    // Unregister our path mapper.  Use stored UFE path, as at this point
-    // our locator node is no longer in the Maya scene, so we cannot obtain
-    // an MDagPath for it.
-    TF_AXIOM(Fvp::PathMapperRegistry::Instance().Unregister(_appPath));
+    // Unregister our path mapper.
+    _pathMapperRegistration.reset();
 
     // Unregister our pick handler.
     _pickRegistration.reset();

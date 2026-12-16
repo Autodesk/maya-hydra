@@ -37,6 +37,9 @@
 
 #ifdef MAYAHYDRA_HAS_QT
 #include "hoverEventFilter.h"
+#include "mouseReleaseEventFilter.h"
+
+#include <QGuiApplication>
 #endif
 
 #include <mayaHydraLib/mayaHydraLibInterface.h>
@@ -48,6 +51,9 @@
 #include <mayaHydraLib/pick/mhPickHandlerRegistry.h>
 
 #include <mayaHydraLib/profilingUtils.h>
+#include <mayaHydraLib/renderThread/renderThreadContext.h>
+#include <mayaHydraLib/renderThread/renderThreadCaptureSceneIndex.h>
+#include <mayaHydraLib/renderThread/renderThreadStats.h>
 #include <mayaHydraLib/hydraUtils.h>
 #include <mayaHydraLib/mixedUtils.h>
 #include <mayaHydraLib/tokens.h>
@@ -146,6 +152,9 @@
 #include <maya/MDGMessage.h>
 #include <maya/MDrawContext.h>
 #include <maya/MFrameContext.h>
+#if defined(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+#include <maya/MPxRenderItemOverridePrivate.h>
+#endif
 #include <maya/MEventMessage.h>
 #include <maya/MGlobal.h>
 #include <maya/MNodeMessage.h>
@@ -169,6 +178,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/tf/getenv.h>
@@ -238,6 +248,18 @@ namespace {
 // extra speed loss should be fine, and I'd rather be safe.
 std::mutex                       _allInstancesMutex;
 std::vector<MtohRenderOverride*> _allInstances;
+
+// Whether the user is dragging: moving a manipulator, moving the camera or scrubbing the
+// time slider. MFrameContext::inUserInteraction() cannot tell, as it is also true for a
+// refresh from a script.
+bool _UserIsDragging()
+{
+#ifdef MAYAHYDRA_HAS_QT
+    return QGuiApplication::mouseButtons() != Qt::NoButton;
+#else
+    return MHWRender::MFrameContext::userChangingViewContext();
+#endif
+}
 
 //! \brief  Replaces the Hydra selection with the UFE selection, minus the Maya nodes outside the
 //!         DAG (materials, sets, render globals).
@@ -642,6 +664,8 @@ void MtohRenderOverride::UpdateRenderGlobals(
                 continue;
             }
             if (auto* renderDelegate = instance->_GetRenderDelegate()) {
+                // The render thread reads the settings while it renders.
+                instance->_WaitForRenderThreadIdle();
                 instance->_globals.ApplySettings(
                     renderDelegate,
                     instance->_rendererDesc.rendererName,
@@ -692,6 +716,8 @@ void MtohRenderOverride::UpdateRenderGlobals(
             if (!purposeRenderTag.IsEmpty()) {
                 std::lock_guard<std::mutex> lock(_allInstancesMutex);
                 for (auto* instance : _allInstances) {
+                    // The render tags are task parameters the render thread reads.
+                    instance->_WaitForRenderThreadIdle();
                     Fvp::FramePassDataPtrVector& framePassDataArray
                         = instance->_framePassesData;
                     for (auto& framePassData : framePassDataArray) {
@@ -721,6 +747,42 @@ VtValue MtohRenderOverride::_GetUsedGPUMemory() const
         return hdStRenderStat[HdPerfTokens->gpuMemoryUsed.GetString()];
     }
     return VtValue();
+}
+
+int MtohRenderOverride::DrainAllRenderThreads()
+{
+    int drained = 0;
+
+    std::lock_guard<std::mutex> lock(_allInstancesMutex);
+    for (auto* instance : _allInstances) {
+        if (!instance->_initializationSucceeded) {
+            continue;
+        }
+        if (instance->_renderThread && instance->_renderThread->IsRunning()) {
+            // False only when the GPU work overran its budget; the render thread is idle.
+            instance->_renderThread->WaitForQuiescence();
+            instance->_ReleaseRenderThreadCapture();
+            instance->_SetDeferCallbackRemovals(false);
+            ++drained;
+        }
+    }
+    return drained;
+}
+
+std::pair<int, int> MtohRenderOverride::LastRenderTargetSize()
+{
+    std::lock_guard<std::mutex> lock(_allInstancesMutex);
+    for (auto* instance : _allInstances) {
+        if (!instance->_initializationSucceeded) {
+            continue;
+        }
+        const int width = static_cast<int>(instance->_viewport[2]);
+        const int height = static_cast<int>(instance->_viewport[3]);
+        if (width > 0 && height > 0) {
+            return { width, height };
+        }
+    }
+    return { 0, 0 };
 }
 
 int MtohRenderOverride::GetUsedGPUMemory()
@@ -1129,10 +1191,10 @@ void MtohRenderOverride::_DetectMayaDefaultLighting(const MHWRender::MDrawContex
     }
 }
 
-SdfPath MtohRenderOverride::_ResolveCameraPrimPath()
+SdfPath MtohRenderOverride::_ResolveCameraPrimPath(const MHWRender::MFrameContext& frameContext)
 {
     MStatus       status;
-    const MString ufePathString = getFrameContext()->getCurrentUfeCameraPath(&status);
+    const MString ufePathString = frameContext.getCurrentUfeCameraPath(&status);
     if (!status || ufePathString.length() == 0) {
         return {};
     }
@@ -1140,7 +1202,7 @@ SdfPath MtohRenderOverride::_ResolveCameraPrimPath()
     const Ufe::Path ufePath = Ufe::PathString::path(ufePathString.asChar());
 
     if (ufePath.runTimeId() == UfeExtensions::getMayaRunTimeId()) {
-        const MDagPath camPath = getFrameContext()->getCurrentCameraPath(&status);
+        const MDagPath camPath = frameContext.getCurrentCameraPath(&status);
         if (!status || !_mayaHydraSceneIndex) {
             return {};
         }
@@ -1159,6 +1221,40 @@ SdfPath MtohRenderOverride::_ResolveCameraPrimPath()
         return {};
     }
     return selections.front().primPath;
+}
+
+MtohRenderOverride::PanelCameraFraming MtohRenderOverride::_ComputePanelCameraFraming(
+    const MHWRender::MFrameContext& frameContext,
+    const GfMatrix4d&               projectionMatrix,
+    const GfVec2i&                  panelSize)
+{
+    // Every delegate renders through the camera prim translated from the Maya or USD camera, so
+    // that it gets the render parameters the free camera lacks. The free camera is only used when
+    // there is no camera prim to bind.
+    //
+    // For USD orthographic cameras, the solved display window reproduces Maya's projection
+    // matrix, so that Hydra matches VP2 picking. That matrix comes from the Maya proxy camera
+    // shape, which does not pick up the USD camera's orthographic width (EMSUSD-1393), so both
+    // differ from the USD camera's own framing until that is fixed.
+    PanelCameraFraming result;
+    result.cameraPath = _ResolveCameraPrimPath(frameContext);
+
+    // The camera prim holds the raw camera attributes, shared by every panel looking through that
+    // camera. Each panel's overscan, 2D pan/zoom, film transforms, etc. are reproduced by
+    // disabling window conforming and solving the display window so that the framed prim
+    // projection equals Maya's projection matrix.
+    // Every pass uses the same Maya projection matrix.
+    // The display window is solved once, from the main pass.
+    if (!result.cameraPath.IsEmpty() && _GetNumFramePasses() > 0 && _GetFramePass(0)) {
+        // Compute the base projection matrix of the camera prim.
+        result.cameraPrimProjection = Fvp::computeCameraPrimProjection(
+            _GetFramePass(0)->GetRenderIndex()->GetTerminalSceneIndex(), result.cameraPath);
+        if (result.cameraPrimProjection) {
+            result.solvedWindow = Fvp::solveDisplayWindow(
+                projectionMatrix, *result.cameraPrimProjection, panelSize);
+        }
+    }
+    return result;
 }
 
 MStatus MtohRenderOverride::Render(
@@ -1186,15 +1282,24 @@ MStatus MtohRenderOverride::Render(
         .Msg("MtohRenderOverride::Render() destination=%s (type %d) scene.changed=%s\n",
              destinationName.asChar(), int(destination),
              scene.changed() ? "yes" : "no");
+
     // We can use the mayaHydraSetVisibleFramePasses command to set the visible passes
 
     // Filled in below once the display style is known; read by renderFrame, which runs later.
     MayaHydraSceneIndex::RenderItemUpdateOptions renderItemOptions;
 
-    auto renderFrame = [&](bool markTime = false) {
-        MH_PROFILE_SCOPE("MtohRenderOverride::Render renderFrame lambda");
+    // Split into three steps rather than one loop: only the draw touches the GPU, the
+    // other two write scene indices and pass parameters. This lets the draw be described
+    // entirely by the pass indices preparePasses() returns.
+    auto pushSceneState = [&]() {
+        MH_PROFILE_SCOPE("MtohRenderOverride::Render pushSceneState lambda");
         {
 #if defined(USD_HAS_GPU_BUFFER_SHARING)
+            // The copies below overwrite shared buffers the render thread's last
+            // frame drew from, on its own context; queue them behind that draw.
+            if (MhExtGpuBufferBridge::IsConsumerOnSeparateContext(_hgi.get()) && _renderThread) {
+                _renderThread->OrderAfterLastRender();
+            }
             // Render items are the only publishers of shared buffers, and the
             // frame passes below are the consumer's frame, so the producer's
             // frame has to close here. Opened even when the scene is
@@ -1244,7 +1349,11 @@ MStatus MtohRenderOverride::Render(
             Fvp::FilteringSceneIndicesChainManager::get().updateFilteringSceneIndicesChain(
                 rendererNamesToUpdate);
         }
+    };
 
+    // Returns the passes that will draw, in draw order, as actual pass indices.
+    auto preparePasses = [&]() -> std::vector<int> {
+        MH_PROFILE_SCOPE("MtohRenderOverride::Render preparePasses lambda");
         const MIntArray& framePassesVisible    = 
             MayaHydraSetVisibleFramePasses::getVisibleFramePasses();
         int                 numVisibleFramePasses = framePassesVisible.length();
@@ -1255,25 +1364,38 @@ MStatus MtohRenderOverride::Render(
                 = numFramePasses;
         }
 
-        // Iterate over visible passes
+        // Drop missing passes up front so first/last below are relative to the passes
+        // that actually draw. Filtering inside the draw loop instead left the background
+        // uncleared or presentation disabled when an end pass was missing.
+        std::vector<int> orderedPassIndices;
+        orderedPassIndices.reserve(numVisibleFramePasses);
         for (int visibleIdx = 0; visibleIdx < numVisibleFramePasses; ++visibleIdx) {
-            MH_PROFILE_SCOPE("MayaHydra frame pass");
-            const int actualPassIndex = framePassesVisible[visibleIdx]; // Get the actual pass index
-            const hvt::FramePassPtr& currentPass = _GetFramePass(actualPassIndex);
-            if (!currentPass) {
-                continue;
+            const int actualPassIndex = framePassesVisible[visibleIdx];
+            if (_GetFramePass(actualPassIndex)) {
+                orderedPassIndices.push_back(actualPassIndex);
             }
+        }
 
-            const bool isPass0              = (actualPassIndex == 0);
-            const bool isFirstVisiblePass   = (visibleIdx == 0);
-            const bool isLastVisiblePass    = (visibleIdx == numVisibleFramePasses - 1);//Put me back later
+        const int numDrawnPasses = static_cast<int>(orderedPassIndices.size());
+
+        for (int drawIdx = 0; drawIdx < numDrawnPasses; ++drawIdx) {
+            MH_PROFILE_SCOPE("MayaHydra frame pass params");
+            const int actualPassIndex = orderedPassIndices[drawIdx];
+            // Non-null: checked while building orderedPassIndices above.
+            const hvt::FramePassPtr& currentPass = _GetFramePass(actualPassIndex);
+
+            const bool isFirstVisiblePass   = (drawIdx == 0);
+            const bool isLastVisiblePass    = (drawIdx == numDrawnPasses - 1);
 
             // Clear background for the first visible pass only
             currentPass->params().clearBackgroundColor = isFirstVisiblePass;
             currentPass->params().clearBackgroundDepth = isFirstVisiblePass;
 
-            // Enable presentation for the last visible pass only
-            currentPass->params().enablePresentation = isLastVisiblePass;
+            // Enable presentation for the last visible pass only. With the render thread
+            // running the draw must not present: HgiInterop makes GL calls belonging to
+            // the presenting thread's context, so the main thread composites instead.
+            currentPass->params().enablePresentation =
+                isLastVisiblePass && !_SubmitsToRenderThread();
             // Set the AOV to visualize
             // Per HVT, the AOV to visualize must be set on the last visible pass, and HdAovTokens->color must be set on other passes
             TfToken visualizeAOV = HdAovTokens->color;
@@ -1288,137 +1410,43 @@ MStatus MtohRenderOverride::Render(
             }
             currentPass->params().visualizeAOV = visualizeAOV;
 
-            if (visibleIdx > 0) {
+            if (!isFirstVisiblePass) {
                 currentPass->params().renderParams.depthBiasEnable = true;
                 currentPass->params().renderParams.depthBiasUseDefault = false;
                 currentPass->params().renderParams.depthBiasConstantFactor = -1.0f;
                 currentPass->params().renderParams.depthBiasSlopeFactor = -1.0f;
             }
-
-            if (isPass0) {
-                // Do not share the AOVs, for the first pass only
-                HdTaskSharedPtrVector passTasks = currentPass->GetRenderTasks();
-#if PXR_VERSION >= 2605
-                if (_sceneGlobalsSceneIndex) {
-                    const SdfPath& cameraPath = currentPass->params().renderParams.camera;
-                    if (!cameraPath.IsEmpty()) {
-                        _sceneGlobalsSceneIndex->SetPrimaryCameraPrimPath(cameraPath);
-                    }
-                }
-#endif
-                
-                /*Debug code left here if needed later
-                hvt::FramePass& framePassToDebug = *currentPass;
-                std::ostringstream    content;
-                content << framePassToDebug;
-                std::string framePassParameters = content.str();
-                OutputDebugStringA("Main Frame Pass parameters:");
-                OutputDebugStringA(framePassParameters.c_str());
-                */
-
-                currentPass->Render(passTasks);
-            } else {
-                // Share AOVs from the previous visible pass or pass0
-                const int previousPassIndex = (visibleIdx > 0) ?framePassesVisible[visibleIdx - 1] : 0;
-                hvt::FramePassPtr& previousPass = _GetFramePass(previousPassIndex);
-                if (previousPass) {
-                    const hvt::RenderBufferBindings inputAOVs = previousPass->GetRenderBufferBindingsForNextPass(
-                            { PXR_NS::HdAovTokens->color, PXR_NS::HdAovTokens->depth }
-                    );
-                    HdTaskSharedPtrVector passTasks = currentPass->GetRenderTasks(inputAOVs);
-#if PXR_VERSION >= 2605
-                    if (_sceneGlobalsSceneIndex) {
-                        const SdfPath& cameraPath = currentPass->params().renderParams.camera;
-                        if (!cameraPath.IsEmpty()) {
-                            _sceneGlobalsSceneIndex->SetPrimaryCameraPrimPath(cameraPath);
-                        }
-                    }
-#endif
-
-                    /*Debug code left here if needed later
-                    hvt::FramePass& framePassToDebug = *currentPass;
-                    std::ostringstream content;
-                    content << framePassToDebug;
-                    std::string framePassParameters = content.str();
-                    OutputDebugStringA("Second Frame Pass parameters:");
-                    OutputDebugStringA(framePassParameters.c_str());
-                    */
-                    currentPass->Render(passTasks);
-                }
-            }
         }
 
-        const auto fileName = Fvp::ImageBufferWriter::GetFileName();
-        if (!fileName.empty()) {
-            if (!Fvp::ImageBufferWriter::Write(_fileWriterArgs, fileName)) {
-                TF_RUNTIME_ERROR("Failed to write image to %s",
-                                 fileName.c_str());
-            }
+        return orderedPassIndices;
+    };
+
+    const std::string writeFileName = Fvp::ImageBufferWriter::GetFileName();
+    auto              writeRequestedFile = [&]() {
+        if (!writeFileName.empty()
+            && !Fvp::ImageBufferWriter::Write(_fileWriterArgs, writeFileName)) {
+            TF_RUNTIME_ERROR("Failed to write image to %s", writeFileName.c_str());
+        }
+    };
+
+    auto renderFrame = [&](bool markTime = false) {
+        MH_PROFILE_SCOPE("MtohRenderOverride::Render renderFrame lambda");
+
+        pushSceneState();
+        const std::vector<int> orderedPassIndices = preparePasses();
+        // An active capture locks around reads unless held, which would serialize
+        // Hydra's parallel sync on this thread.
+        if (_renderThreadStarted) {
+            _PrepareRenderTasks(orderedPassIndices);
+            _HoldRenderThreadCapture(false);
+        }
+        _DrawPasses(orderedPassIndices);
+        if (_renderThreadStarted) {
+            _ReleaseRenderThreadCapture();
         }
 
-        // Check convergence from the tasks first
-        _isConverged = true;
-        for (int visibleIdx = 0; visibleIdx < numVisibleFramePasses; ++visibleIdx) {
-            const int i = framePassesVisible[visibleIdx]; // Get the actual pass index
-            const hvt::FramePassPtr& currentPass = _GetFramePass(i);
-            if (!currentPass) {
-                continue;
-            }
-
-            if (!currentPass->IsConverged()) {
-                _isConverged = false;
-                break;
-            }
-        }
-
-        if (!_isConverged) {
-            // Check with AOVs as a second step, as some renderers may not properly set convergence
-            // on the tasks
-            // Check if all AOVs are converged for each visible pass.
-            // Get the AOVs and check each render buffer's IsConverged().
-            // Note: For Arnold, _taskController->IsConverged() always returns false; we must check
-            // each AOV buffer directly.
-            auto isConverged = [this, &framePassesVisible, numVisibleFramePasses]() {
-                for (int visibleIdx = 0; visibleIdx < numVisibleFramePasses; ++visibleIdx) {
-                    const int                i = framePassesVisible[visibleIdx];
-                    const hvt::FramePassPtr& currentPass = _GetFramePass(i);
-                    if (!currentPass) {
-                        continue;
-                    }
-
-                    const auto* bufferManager = currentPass->GetRenderBufferManager().get();
-                    if (!bufferManager) {
-                        return false;
-                    }
-
-                    TfTokenVector renderOutputs = bufferManager->GetRenderOutputs();
-                    if (renderOutputs.empty()) {
-                        renderOutputs = GetAvailableFramePassAovs(i);
-                    }
-                    if (renderOutputs.empty()) {
-                        TF_DEBUG(MAYAHYDRALIB_RENDEROVERRIDE_RENDER)
-                            .Msg("RenderOutputs list is empty; assuming not converged.\n");
-                        return false;
-                    }
-
-                    for (const TfToken& aovToken : renderOutputs) {
-                        HdRenderBuffer* buffer = currentPass->GetRenderBuffer(aovToken);
-                        if (!buffer) {
-                            TF_DEBUG(MAYAHYDRALIB_RENDEROVERRIDE_RENDER)
-                                .Msg("Render output '%s' not found; assuming not converged.\n",
-                                     aovToken.GetText());
-                            return false;
-                        }
-                        if (!buffer->IsConverged()) {
-                            return false;
-                        }
-                    }
-                }
-                return true;
-            };
-
-            _isConverged = isConverged();
-        }
+        writeRequestedFile();
+        _UpdateConvergence(orderedPassIndices);
 
         if (markTime) {
             std::lock_guard<std::mutex> lock(_lastRenderTimeMutex);
@@ -1442,6 +1470,7 @@ MStatus MtohRenderOverride::Render(
     MayaHydraParams    delegateParams = _globals.delegateParams;
     delegateParams.displaySmoothMeshes
         = !(currentDisplayStyle & MHWRender::MFrameContext::kFlatShaded);
+    delegateParams.motionBlurRequested = _motionBlurRequested;
 
     if (!_initializationAttempted) {
         _InitHydraResources(drawContext, delegateParams);
@@ -1450,6 +1479,13 @@ MStatus MtohRenderOverride::Render(
             return MStatus::kFailure;
         }
     }
+
+    // Must precede every scene-index-invalidating operation below, because Hydra refuses
+    // invalidation while a SyncAll is in progress and that SyncAll is on the other thread.
+    _WaitForRenderThreadIdle();
+
+    const bool timeChangedWhileStopped
+        = std::exchange(_timeChangedSinceRender, false) && !MAnimControl::isPlaying();
 
     if (clearedForModeSwitch) {
         // The rebuild dropped all VP2 render-item adapters, and Maya only re-sends changed render
@@ -1833,6 +1869,15 @@ MStatus MtohRenderOverride::Render(
 
             currentPass->params().renderBufferSize  = GfVec2i(width, height);
         }
+
+        // A frame in flight was drawn against the old buffer size, so drop it and prime
+        // again at the new size.
+        if (_renderThreadStarted && _renderThread) {
+            _renderThread->DiscardInFlight();
+            _ReleaseRenderThreadCapture();
+            _firstFramePrimed = false;
+            _compositeOwnFrameNext = true;
+        }
     }
 
     const GfRange2f displayWindow(GfVec2f(0.0f), GfVec2f(width, height));
@@ -1844,34 +1889,14 @@ MStatus MtohRenderOverride::Render(
     const int maxY = std::clamp(renderRegion.GetMaxY(), minY, height - 1);
     renderRegion = GfRect2i(GfVec2i(minX, minY), GfVec2i(maxX, maxY));
 
-    // Every delegate renders through the camera prim translated from the Maya or USD camera, so
-    // that it gets the render parameters the free camera lacks. The free camera is only used when
-    // there is no camera prim to bind.
-    //
-    // For USD orthographic cameras, the solved display window reproduces Maya's projection
-    // matrix, so that Hydra matches VP2 picking. That matrix comes from the Maya proxy camera
-    // shape, which does not pick up the USD camera's orthographic width (EMSUSD-1393), so both
-    // differ from the USD camera's own framing until that is fixed.
-    const SdfPath cameraPath = _ResolveCameraPrimPath();
+    const PanelCameraFraming panelCamera
+        = _ComputePanelCameraFraming(*getFrameContext(), projectionMatrix, GfVec2i(width, height));
+    const SdfPath&                   cameraPath           = panelCamera.cameraPath;
+    const std::optional<GfMatrix4d>& cameraPrimProjection = panelCamera.cameraPrimProjection;
+    const std::optional<GfRange2f>&  solvedWindow         = panelCamera.solvedWindow;
 
-    // The camera prim holds the raw camera attributes, shared by every panel looking through that
-    // camera. Each panel's overscan, 2D pan/zoom, film transforms, etc. are reproduced by
-    // disabling window conforming and solving the display window so that the framed prim
-    // projection equals Maya's projection matrix.
-    // Every pass uses the same Maya projection matrix.
-    // The display window is solved once, from the main pass.
-    const GfVec2i             panelSize(width, height);
-    std::optional<GfMatrix4d> cameraPrimProjection;
-    std::optional<GfRange2f>  solvedWindow;
-    if (!cameraPath.IsEmpty() && numFramePasses > 0 && _GetFramePass(0)) {
-        // Compute the base projection matrix of the camera prim.
-        cameraPrimProjection = Fvp::computeCameraPrimProjection(
-            _GetFramePass(0)->GetRenderIndex()->GetTerminalSceneIndex(), cameraPath);
-        if (cameraPrimProjection) {
-            solvedWindow
-                = Fvp::solveDisplayWindow(projectionMatrix, *cameraPrimProjection, panelSize);
-        }
-    }
+    // Every frame, check if motion blur is on for a given panel and update the camera.
+    _UpdateMotionBlurredCamera(panelKey, cameraPath);
 
     for (int i = 0; i < numFramePasses; ++i) {
         const hvt::FramePassPtr& currentPass = _GetFramePass(i);
@@ -1917,9 +1942,112 @@ MStatus MtohRenderOverride::Render(
         _unsolvableFramingWarnedCameras.erase(cameraPath);
     }
 
+    // The scene push and pass preparation complete before the request is submitted: they
+    // write to scene indices and pass parameters, which a running render must not see
+    // change. The handoff is depth-1 and never replaces a request; the interlock above
+    // has already waited for the render thread to finish the previous one.
+    bool submittedToRenderThread = false;
+    auto submitOrDrawFrame = [&]() {
+        if (_SubmitsToRenderThread()) {
+            MAYAHYDRA_NS_DEF::RenderThreadRequest request;
+            request.frameId       = ++_renderThreadFrameId;
+            request.colorAovToken = HdAovTokens->color;
+            request.depthAovToken = HdAovTokens->depth;
+            request.dstRegion     = GfVec4i(0, 0, width, height);
+            pushSceneState();
+            request.passIndices = preparePasses();
+            if (_RenderThreadDrawsAll()) {
+                // Preparing a pass that reads the previous pass's AOVs can make HVT copy
+                // them into this pass's buffers. On Maya's GL context that draw would
+                // change state Maya tracks and use the render thread's textures without
+                // ordering against its GPU work. The render thread is idle here, so this
+                // still completes before the request is submitted.
+                _renderThread->RunOnRenderThread(
+                    [&]() { _PrepareRenderTasks(request.passIndices); });
+            } else {
+                _PrepareRenderTasks(request.passIndices);
+            }
+#if defined(USD_HAS_GPU_BUFFER_SHARING)
+            // Covers the shared buffer copies the push just issued on Maya's context.
+            if (MhExtGpuBufferBridge::IsConsumerOnSeparateContext(_hgi.get())) {
+                request.producerFence
+                    = MAYAHYDRA_NS_DEF::RenderThreadFence::CreateAndSignal(_hgi.get());
+            }
+#endif
+            // Last, so the copy includes everything the push and pass preparation did.
+            _HoldRenderThreadCapture(true);
+            _renderThreadPassIndices = request.passIndices;
+            _SetDeferCallbackRemovals(true);
+            _renderThread->SubmitRequest(std::move(request));
+            submittedToRenderThread = true;
+            _firstFramePrimed = true;
+            {
+                std::lock_guard<std::mutex> lock(_lastRenderTimeMutex);
+                _lastRenderTime = std::chrono::system_clock::now();
+            }
+        } else {
+            renderFrame(true);
+            MAYAHYDRA_NS_DEF::RenderThreadStats::instance().RecordFrameRenderedSynchronously();
+            if (_renderThreadStarted) {
+                _firstFramePrimed = true;
+            }
+        }
+    };
+
     // Update all registered plugin before render.
     for (auto& entry : _sceneIndexRegistry->GetRegistrations()) {
         entry.second->Update();
+    }
+
+    // One override draws every Hydra panel, and other destinations such as playblasts,
+    // but the handoff holds a single frame. A frame drawn for another panel must not be
+    // composited into this one, so it is discarded, and this render op composites its
+    // own frame instead.
+    bool panelChanged = false;
+    if (_renderThreadStarted && _renderThread) {
+        panelChanged = panelNameStr != _renderThreadPanel;
+        if (panelChanged) {
+            _renderThread->DiscardInFlight();
+            _ReleaseRenderThreadCapture();
+            _renderThreadPanel = panelNameStr;
+        }
+    }
+
+    // Compositing the previous frame's image is only right while more frames follow:
+    // during playback and while the user drags in the viewport. Any other redraw, such
+    // as a refresh from a script, a playblast, a viewport capture or a time change
+    // outside playback, may be the last one, and showing the previous frame would leave
+    // the viewport, or the image taken from it, a frame behind. Such a render op
+    // composites its own frame once it completes. So does a first frame drawn on the
+    // render thread, or the first after a pick or a resize discarded the frame in flight:
+    // neither has anything earlier to composite. Maya's framebuffer and viewport are
+    // captured now, while they are still bound.
+    const bool moreFramesFollow = MAnimControl::isPlaying() || _UserIsDragging();
+    const bool primingOnRenderThread = !_firstFramePrimed && _RenderThreadDrawsAll();
+    const bool afterDiscard = std::exchange(_compositeOwnFrameNext, false);
+    const bool compositeOwnFrame
+        = (!moreFramesFollow || !writeFileName.empty() || timeChangedWhileStopped || panelChanged
+           || primingOnRenderThread || afterDiscard)
+        && _renderThreadStarted;
+    GLint      mayaFramebuffer = 0;
+    GLint      mayaViewport[4] = { 0, 0, 0, 0 };
+    if (compositeOwnFrame) {
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &mayaFramebuffer);
+        glGetIntegerv(GL_VIEWPORT, mayaViewport);
+    }
+
+    // Put the frame the previous render op submitted on screen. The interlock above
+    // waited for it, so after playback stops the next redraw shows the final frame.
+    if (_renderThreadStarted && _presentBridge && _renderThread && !compositeOwnFrame) {
+        // An empty VtValue tells HgiInterop to composite into the currently bound
+        // framebuffer, which here is Maya's.
+        const VtValue dstFramebuffer;
+        _renderThread->CompositeLatest(*_presentBridge, dstFramebuffer);
+        // A held button is not always a drag: a click on a toolbar icon or a menu can trigger
+        // a single redraw before its release, and no other redraw follows to show this frame.
+        if (_UserIsDragging()) {
+            _RedrawOnMouseRelease(panelKey);
+        }
     }
 
     // The viewport shadow toggle is a global setting, so it is read for every render
@@ -2086,10 +2214,34 @@ MStatus MtohRenderOverride::Render(
         // all the required states.
         MayaHydraSetRenderGLState state;
 #endif
-        renderFrame(true);
+        submitOrDrawFrame();
 
     } else {
-        renderFrame(true);
+        submitOrDrawFrame();
+    }
+    if (compositeOwnFrame && submittedToRenderThread && _renderThread && _presentBridge) {
+        // The wait returns false only when the frame's GPU work overran its budget. The
+        // render thread is idle either way, so the rest still runs: the image write and the
+        // composite are ordered after that GPU work. After a change of panel the handoff was
+        // cleared, so it never holds another panel's frame. Releasing the capture lets
+        // queries made after this redraw see the scene it drew.
+        _renderThread->WaitForQuiescence();
+        _ReleaseRenderThreadCapture();
+        _SetDeferCallbackRemovals(false);
+        if (!_renderThreadPassIndices.empty()) {
+            _UpdateConvergence(_renderThreadPassIndices);
+        }
+        if (_RenderThreadDrawsAll()) {
+            _renderThread->RunOnRenderThread(writeRequestedFile);
+        } else {
+            writeRequestedFile();
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(mayaFramebuffer));
+        glViewport(mayaViewport[0], mayaViewport[1], mayaViewport[2], mayaViewport[3]);
+        const VtValue dstFramebuffer;
+        if (_renderThread->CompositeLatest(*_presentBridge, dstFramebuffer)) {
+            MAYAHYDRA_NS_DEF::RenderThreadStats::instance().RecordOwnFrameComposited();
+        }
     }
 
     //Store as old display style
@@ -2210,6 +2362,25 @@ void MtohRenderOverride::_RemoveHoverEventFilter(const MString& panelName)
 #endif
 }
 
+void MtohRenderOverride::_RedrawOnMouseRelease(const std::string& panelName)
+{
+#ifdef MAYAHYDRA_HAS_QT
+    _panelsToRedrawOnMouseRelease.insert(panelName);
+    if (_mouseReleaseEventFilter) {
+        return;
+    }
+    _mouseReleaseEventFilter = std::make_unique<MayaHydra::MouseReleaseEventFilter>([this]() {
+        for (const std::string& panel : std::exchange(_panelsToRedrawOnMouseRelease, {})) {
+            M3dView view;
+            if (M3dView::getM3dViewFromModelPanel(MString(panel.c_str()), view)
+                == MStatus::kSuccess) {
+                view.scheduleRefresh();
+            }
+        }
+    });
+#endif
+}
+
 void MtohRenderOverride::_SetHoverPosition(
     const std::string& panelName, int deviceX, int deviceY, bool active)
 {
@@ -2317,7 +2488,7 @@ void MtohRenderOverride::_PickHoverHit(
 
     HdxPickHitVector hits;
     pickParams.outHits = &hits;
-    outlinePass->Pick(pickParams);
+    _RunPick([&] { outlinePass->Pick(pickParams); });
 
     if (hits.empty()) {
         return; // background / no prim under the cursor
@@ -2628,6 +2799,7 @@ void MtohRenderOverride::_InitHydraResources(
     _mayaViewportSceneIndex = MayaViewportSceneIndex::New(_inputSceneIndexOfFilteringSceneIndicesChain, _mayaHydraSceneIndex);
     _inputSceneIndexOfFilteringSceneIndicesChain = _mayaViewportSceneIndex;
 
+
     _mayaPickRegistration = PickHandlerRegistry::Instance().Register(
         _mayaHydraSceneIndex->GetRprimPath(), MayaViewportSceneIndex::CreatePickHandler());
     TF_VERIFY(_mayaPickRegistration, "Maya pick handler registration failed.");
@@ -2729,6 +2901,133 @@ void MtohRenderOverride::_InitHydraResources(
     
     _initializationSucceeded = true;
 
+    // From here on the render thread owns the graphics context it draws with and is the
+    // only caller of FramePass::Render. The main thread composites the latest completed
+    // frame at render op entry, so the screen lags the scene by one frame. The first
+    // frame is drawn synchronously, so a render op always leaves an image behind.
+    if (MAYAHYDRA_NS_DEF::usePipelineOverlap()) {
+        // Recorded before anything below can fail, so a test can distinguish the flag
+        // never taking effect from the thread declining to start.
+        MAYAHYDRA_NS_DEF::RenderThreadStats::instance().SetOverlapEnabled(true);
+        if (!_presentBridge) {
+            _presentBridge = MAYAHYDRA_NS_DEF::CreateGlPresentBridge();
+        }
+        if (!_renderThread) {
+            // Must be created here, on the main thread, while Maya's context is current:
+            // _InitHydraResources only runs from Render(), and a context captured
+            // anywhere else would be null. The thread then takes ownership.
+            //
+            // Vulkan and Metal submit to command queues rather than a current context,
+            // so they get a null one and the thread skips MakeCurrent and the HgiGL
+            // arena. The thread also copies each frame into the interop's GL-readable
+            // storage through the present bridge, which orders the composite against
+            // that copy: with semaphores under Vulkan, with waits on the main thread
+            // under Metal.
+            const TfToken hgiApi = _hgi ? _hgi->GetAPIName() : TfToken();
+            const bool    isVulkan = hgiApi == HgiTokens->Vulkan;
+            const bool    isMetal = hgiApi == HgiTokens->Metal;
+            std::unique_ptr<MAYAHYDRA_NS_DEF::RenderThreadContext> context;
+            bool contextReady = false;
+            if (isVulkan) {
+                contextReady = MAYAHYDRA_NS_DEF::CanRunVulkanRenderThread();
+                MAYAHYDRA_NS_DEF::RenderThreadStats::instance().SetSupported(contextReady);
+                if (!contextReady) {
+                    TF_WARN("MayaHydra: this USD's HgiVulkan cannot take submissions from "
+                            "a render thread. Falling back to synchronous rendering.");
+                }
+            } else if (isMetal) {
+                // Without the interop's Metal copy every frame would be dropped, and
+                // HgiMetal, which is not thread-safe, would be driven from both threads.
+                contextReady = MAYAHYDRA_NS_DEF::CanPrepareMetalFrames();
+                MAYAHYDRA_NS_DEF::RenderThreadStats::instance().SetSupported(contextReady);
+                if (!contextReady) {
+                    TF_WARN("MayaHydra: this USD's HgiInterop cannot prepare Metal frames "
+                            "on the render thread. Falling back to synchronous rendering.");
+                }
+            } else {
+                context = MAYAHYDRA_NS_DEF::CreateGlRenderThreadContext();
+                MAYAHYDRA_NS_DEF::RenderThreadStats::instance().SetSupported(context != nullptr);
+                if (context) {
+                    contextReady
+                        = context->CreateShared(MAYAHYDRA_NS_DEF::CaptureCurrentHostContext());
+                    if (!contextReady) {
+                        TF_WARN("MayaHydra: could not create a shared GL context for the "
+                                "render thread (%s). Falling back to synchronous rendering.",
+                                context->LastError().c_str());
+                    }
+                } else {
+                    TF_WARN("MayaHydra: the render thread has no GL context implementation "
+                            "on this platform. Falling back to synchronous rendering.");
+                }
+            }
+
+            if (contextReady) {
+                _renderThread = std::make_unique<MAYAHYDRA_NS_DEF::RenderThread>();
+                // Runs on the render thread and makes no Maya API calls. The FramePass it
+                // touches is owned by the override and outlives the thread, which
+                // ClearHydraResources stops before freeing anything.
+                const bool started = _renderThread->Start(
+                    [this](const MAYAHYDRA_NS_DEF::RenderThreadRequest& request)
+                        -> MAYAHYDRA_NS_DEF::RenderThread::RenderResult {
+                        MAYAHYDRA_NS_DEF::RenderThread::RenderResult result;
+                        if (request.passIndices.empty()) {
+                            return result;
+                        }
+                        if (_isUsingHdSt && _hgi->GetAPIName() == HgiTokens->OpenGL) {
+#ifndef MAYAHYDRALIB_OIT_ENABLED
+                            // As on the main thread, Storm needs this for transparency,
+                            // and this thread's context does not share Maya's state.
+                            MayaHydraSetRenderGLState state;
+#endif
+                            // A pass drawing into another pass's AOVs has Storm's OIT
+                            // resolve size its buffers from the GL viewport. Maya's
+                            // context has it at the target size; this context's is its
+                            // hidden window's, which leaves those buffers empty.
+                            glViewport(request.dstRegion[0], request.dstRegion[1],
+                                request.dstRegion[2], request.dstRegion[3]);
+                            _DrawPasses(request.passIndices);
+                        } else {
+                            _DrawPasses(request.passIndices);
+                        }
+
+                        // The last pass drawn is the one with presentation enabled, and so
+                        // the one holding the finished image.
+                        const hvt::FramePassPtr& presentPass
+                            = _GetFramePass(request.passIndices.back());
+                        if (!presentPass) {
+                            return result;
+                        }
+                        result.srcColor = presentPass->GetRenderTexture(request.colorAovToken);
+                        result.srcDepth = presentPass->GetRenderTexture(request.depthAovToken);
+                        result.srcHgi = _hgi.get();
+                        return result;
+                    },
+                    std::move(context),
+                    _hgi.get(),
+                    _presentBridge.get());
+
+                // Start() returns false when the context would not come current on the
+                // thread, having already joined it.
+                _renderThreadStarted = started;
+                if (!started) {
+                    _renderThread.reset();
+                    _presentBridge.reset();
+                }
+#if defined(USD_HAS_GPU_BUFFER_SHARING)
+                // Before the first scene push publishes anything. Storm on its own GL
+                // context cannot read VP2's buffers in place; Vulkan copies anyway, and
+                // Metal does not share them.
+                MhExtGpuBufferBridge::SetConsumerOnSeparateContext(
+                    _hgi.get(), started && !isVulkan && !isMetal);
+#endif
+            } else {
+                // Leaving _renderThreadStarted false keeps every overlap-gated site on
+                // the synchronous path.
+                _presentBridge.reset();
+            }
+        }
+    }
+
     // This instance starts drawing now: producers should hand it what it can use.
     _PublishDeviceStreamSupport();
 }
@@ -2756,6 +3055,26 @@ void MtohRenderOverride::ClearHydraResources(bool fullReset)
 
     TF_DEBUG(MAYAHYDRALIB_RENDEROVERRIDE_RESOURCES)
         .Msg("MtohRenderOverride::ClearHydraResources(%s)\n", _rendererDesc.rendererName.GetText());
+
+    // Must come before the resources below are freed: the thread releases its own context
+    // and GPU objects on its way out.
+    if (_renderThreadStarted) {
+        if (_renderThread) {
+            _renderThread->Stop();
+            _renderThread.reset();
+        }
+        _ReleaseRenderThreadCapture();
+        _presentBridge.reset();
+        _renderThreadStarted = false;
+        _firstFramePrimed = false;
+        _renderThreadPanel.clear();
+        if (_mayaHydraSceneIndex) {
+            _mayaHydraSceneIndex->SetDeferCallbackRemovals(false);
+        }
+#if defined(USD_HAS_GPU_BUFFER_SHARING)
+        MhExtGpuBufferBridge::SetConsumerOnSeparateContext(_hgi.get(), false);
+#endif
+    }
 
 #if defined(USD_HAS_GPU_BUFFER_SHARING)
     // Before the renderer goes, because the bridge's GL objects alias memory
@@ -3035,6 +3354,10 @@ void MtohRenderOverride::_RemovePanel(MString panelName)
 
     // Panel names can be reused, so drop this panel's display-style memo.
     _oldDisplayStyles.erase(std::string(panelName.asChar()));
+    // Its camera no longer blurs for it.
+    if (_mayaViewportSceneIndex) {
+        _mayaViewportSceneIndex->SetMotionBlurredCamera(std::string(panelName.asChar()), SdfPath());
+    }
 
     auto foundPanelCallbacks = _FindPanelCallbacks(panelName);
     if (foundPanelCallbacks != _renderPanelCallbacks.end()) {
@@ -3203,6 +3526,9 @@ MStatus MtohRenderOverride::setup(const MString& destination)
         }
     }
 
+    // Every frame, pass the shutter values to Maya for EM evaluation.
+    _UpdateMotionBlurRequest();
+
     // Track the mouse for hover highlighting. Idempotent. Installed regardless of the highlight
     // mode so that enabling hover takes effect on the next mouse move; when hover is off the cost
     // is one early return per mouse move.
@@ -3322,7 +3648,8 @@ void MtohRenderOverride::_PickByRegion(
     unsigned int sel_x,
     unsigned int sel_y,
     unsigned int sel_w,
-    unsigned int sel_h)
+    unsigned int sel_h,
+    const std::optional<HVT_NS::PickViewParams>& pickView)
 {
     const MMatrix adjustedProjMatrix = pickProjectionMatrix(
         projMatrix, view_x, view_y, view_w, view_h, sel_x, sel_y, sel_w, sel_h);
@@ -3365,8 +3692,21 @@ void MtohRenderOverride::_PickByRegion(
         // in order to accumulate the pick hits from multiple passes.
         HdxPickHitVector tempHits;
         pickParams.outHits = &tempHits;
-        pass->Pick(pickParams);
-    
+        if (pickView) {
+            // The panels of this override share the frame passes, which hold the camera and
+            // framing of the last panel drawn: give the picked panel's.
+            HVT_NS::PickViewParams view = *pickView;
+            // Maya's selection rectangle is y-up in the window, the pick region y-down in the
+            // panel.
+            view.pickRegion = GfRect2i(
+                GfVec2i(int(sel_x) - view_x, view_h - (int(sel_y) - view_y) - int(sel_h)),
+                int(sel_w),
+                int(sel_h));
+            _RunPick([&] { pass->Pick(pickParams, view); });
+        } else {
+            _RunPick([&] { pass->Pick(pickParams); });
+        }
+
         //Combine the 2 PickHitVector
         if (!tempHits.empty()) {
             // Reserve memory for efficiency
@@ -3397,6 +3737,15 @@ bool MtohRenderOverride::select(
         return false; //When being in components picking, returning false will use maya/OGS for components selection
     }
 
+    // A frame rendered before the pick must not be composited after it, or the viewport
+    // shows a pre-pick image without the new selection.
+    if (_renderThreadStarted && _renderThread) {
+        _renderThread->DiscardInFlight();
+        _ReleaseRenderThreadCapture();
+        _SetDeferCallbackRemovals(false);
+        _compositeOwnFrameNext = true;
+    }
+
     MStatus status = MStatus::kFailure;
 
     MMatrix viewMatrix = frameContext.getMatrix(MHWRender::MFrameContext::kViewMtx, &status);
@@ -3416,6 +3765,25 @@ bool MtohRenderOverride::select(
     status = selectInfo.selectRect(sel_x, sel_y, sel_w, sel_h);
     if (status != MStatus::kSuccess)
         return false;
+
+    // The camera prim and framing this panel is drawn with, as in Render(). The frame passes hold
+    // those of the last panel drawn, which can be another panel of this override.
+    // A panel without a camera prim is drawn with the free camera: the frame passes then pick
+    // with it, as before.
+    std::optional<HVT_NS::PickViewParams> pickView;
+    const PanelCameraFraming panelCamera = _ComputePanelCameraFraming(
+        frameContext, GetGfMatrixFromMaya(projMatrix), GfVec2i(view_w, view_h));
+    if (!panelCamera.cameraPath.IsEmpty()) {
+        const GfRange2f panelWindow(GfVec2f(0.0f), GfVec2f(view_w, view_h));
+        HVT_NS::PickViewParams view;
+        view.cameraId = panelCamera.cameraPath;
+        // The render region does not limit picking: the data window is the whole panel.
+        view.framing = CameraUtilFraming(
+            panelCamera.solvedWindow.value_or(panelWindow),
+            GfRect2i(GfVec2i(0, 0), view_w, view_h));
+        view.overrideWindowPolicy = CameraUtilDontConform;
+        pickView = view;
+    }
 
     PickHitVector outHits;
     const bool singlePick = selectInfo.singleSelection();
@@ -3441,7 +3809,7 @@ bool MtohRenderOverride::select(
             unsigned int curr_sel_y = cursor_y > (int)curr_sel_h / 2 ? cursor_y - (int)curr_sel_h / 2 : 0;
 
             _PickByRegion(outHits, viewMatrix, projMatrix, singlePick, geomSubsetsPickMode, pointSnappingActive,
-                view_x, view_y, view_w, view_h, curr_sel_x, curr_sel_y, curr_sel_w, curr_sel_h);
+                view_x, view_y, view_w, view_h, curr_sel_x, curr_sel_y, curr_sel_w, curr_sel_h, pickView);
 
             // Increase the size of picking region.
             curr_sel_w *= 2;
@@ -3452,7 +3820,7 @@ bool MtohRenderOverride::select(
     if (outHits.empty())
     {
         _PickByRegion(outHits, viewMatrix, projMatrix, singlePick, geomSubsetsPickMode, pointSnappingActive,
-            view_x, view_y, view_w, view_h, sel_x, sel_y, sel_w, sel_h);
+            view_x, view_y, view_w, view_h, sel_x, sel_y, sel_w, sel_h, pickView);
     }
 
     if (pointSnappingActive) {
@@ -3579,6 +3947,7 @@ void MtohRenderOverride::_TimeChangedCallback(void* data)
 
     // Update frame in Hydra scene globals scene index
     instance->_SetCurrentFrameInHydraGlobalSceneIndex(currentFrame);
+    instance->_timeChangedSinceRender = true;
 
     // A delegate bound to a camera prim is driven by that prim, and Maya's world-matrix
     // callbacks don't fire reliably under the Evaluation Manager during playback.
@@ -4046,7 +4415,7 @@ void MtohRenderOverride::_ViewSelectedChangedCb(
             .Msg("  isolate select disabled for panel=%s\n", viewName.asChar());
         // Set state to Off BEFORE notifying.  DisableIsolateSelection triggers
         // _SendPrimsDirtied, which can synchronously re-enter this callback via
-        // Hydra→Maya observers (more likely with larger dirty sets, i.e. when
+        // Hydra-to-Maya observers (more likely with larger dirty sets, i.e. when
         // numViewSelectedObjects > 1).  If the re-entrant call reads state==On
         // it falls through to the "stay on, notify" branch and rebuilds the
         // isolate set from the still-stale view-selected list, leaving the
@@ -4236,6 +4605,220 @@ int MtohRenderOverride::_GetNumFramePasses()const
     return static_cast<int>(_framePassesData.size());
 }
 
+void MtohRenderOverride::_HoldRenderThreadCapture(bool activate)
+{
+    const int numFramePasses = _GetNumFramePasses();
+    for (int i = 0; i < numFramePasses; ++i) {
+        const hvt::FramePassPtr& pass = _GetFramePass(i);
+        auto*                    capture = pass
+            ? MAYAHYDRA_NS_DEF::RenderThreadCaptureSceneIndex::Find(pass->GetRenderIndex())
+            : nullptr;
+        if (!capture) {
+            static bool warned = false;
+            if (pass && !warned) {
+                warned = true;
+                HdRenderIndex* const renderIndex = pass->GetRenderIndex();
+                TF_WARN(
+                    "The render thread capture is not in the scene index chain of "
+                    "renderer \"%s\", so the render thread will read the live scene. "
+                    "Capture scene indices created so far: %d. The chain:\n%s",
+                    renderIndex && renderIndex->GetRenderDelegate()
+                        ? renderIndex->GetRenderDelegate()->GetRendererDisplayName().c_str()
+                        : "",
+                    MAYAHYDRA_NS_DEF::RenderThreadCaptureSceneIndex::InstancesCreated(),
+                    MAYAHYDRA_NS_DEF::RenderThreadCaptureSceneIndex::DescribeChain(renderIndex)
+                        .c_str());
+            }
+            continue;
+        }
+        if (activate) {
+            capture->Activate();
+        }
+        capture->Hold();
+    }
+}
+
+void MtohRenderOverride::_ReleaseRenderThreadCapture()
+{
+    const int numFramePasses = _GetNumFramePasses();
+    for (int i = 0; i < numFramePasses; ++i) {
+        const hvt::FramePassPtr& pass = _GetFramePass(i);
+        if (auto* capture = pass
+                ? MAYAHYDRA_NS_DEF::RenderThreadCaptureSceneIndex::Find(pass->GetRenderIndex())
+                : nullptr) {
+            capture->Release();
+        }
+    }
+}
+
+void MtohRenderOverride::_WaitForRenderThreadIdle()
+{
+    if (!_renderThreadStarted || !_renderThread) {
+        return;
+    }
+    _renderThread->WaitForIdle();
+    // Applies what changed upstream while the last frame was rendering.
+    _ReleaseRenderThreadCapture();
+    _SetDeferCallbackRemovals(false);
+    if (!_renderThreadPassIndices.empty()) {
+        _UpdateConvergence(_renderThreadPassIndices);
+    }
+}
+
+void MtohRenderOverride::_SetDeferCallbackRemovals(bool defer)
+{
+    if (_mayaHydraSceneIndex) {
+        _mayaHydraSceneIndex->SetDeferCallbackRemovals(defer);
+    }
+}
+
+void MtohRenderOverride::_UpdateConvergence(const std::vector<int>& orderedPassIndices)
+{
+    // Check convergence from the tasks first
+    _isConverged = true;
+    for (int passIndex : orderedPassIndices) {
+        const hvt::FramePassPtr& currentPass = _GetFramePass(passIndex);
+        if (!currentPass) {
+            continue;
+        }
+
+        if (!currentPass->IsConverged()) {
+            _isConverged = false;
+            break;
+        }
+    }
+
+    if (!_isConverged) {
+        // Check with AOVs as a second step, as some renderers may not properly set convergence
+        // on the tasks
+        // Check if all AOVs are converged for each visible pass.
+        // Get the AOVs and check each render buffer's IsConverged().
+        // Note: For Arnold, _taskController->IsConverged() always returns false; we must check
+        // each AOV buffer directly.
+        auto isConverged = [this, &orderedPassIndices]() {
+            for (int i : orderedPassIndices) {
+                const hvt::FramePassPtr& currentPass = _GetFramePass(i);
+                if (!currentPass) {
+                    continue;
+                }
+
+                const auto* bufferManager = currentPass->GetRenderBufferManager().get();
+                if (!bufferManager) {
+                    return false;
+                }
+
+                TfTokenVector renderOutputs = bufferManager->GetRenderOutputs();
+                if (renderOutputs.empty()) {
+                    renderOutputs = GetAvailableFramePassAovs(i);
+                }
+                if (renderOutputs.empty()) {
+                    TF_DEBUG(MAYAHYDRALIB_RENDEROVERRIDE_RENDER)
+                        .Msg("RenderOutputs list is empty; assuming not converged.\n");
+                    return false;
+                }
+
+                for (const TfToken& aovToken : renderOutputs) {
+                    HdRenderBuffer* buffer = currentPass->GetRenderBuffer(aovToken);
+                    if (!buffer) {
+                        TF_DEBUG(MAYAHYDRALIB_RENDEROVERRIDE_RENDER)
+                            .Msg("Render output '%s' not found; assuming not converged.\n",
+                                 aovToken.GetText());
+                        return false;
+                    }
+                    if (!buffer->IsConverged()) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+
+        _isConverged = isConverged();
+    }
+}
+
+bool MtohRenderOverride::_RenderThreadDrawsAll() const
+{
+    return _renderThreadStarted && _renderThread && _hgi
+        && _hgi->GetAPIName() == HgiTokens->OpenGL;
+}
+
+bool MtohRenderOverride::_SubmitsToRenderThread() const
+{
+    return _renderThreadStarted && (_firstFramePrimed || _RenderThreadDrawsAll());
+}
+
+void MtohRenderOverride::_RunPick(const std::function<void()>& pick)
+{
+    if (!_RenderThreadDrawsAll()) {
+        pick();
+        return;
+    }
+    _HoldRenderThreadCapture(true);
+    _renderThread->RunOnRenderThread(pick);
+    _ReleaseRenderThreadCapture();
+}
+
+bool MtohRenderOverride::_GetPassRenderTasks(
+    const std::vector<int>& orderedPassIndices,
+    int                     idx,
+    HdTaskSharedPtrVector&  outTasks)
+{
+    const int                passIndex   = orderedPassIndices[idx];
+    const hvt::FramePassPtr& currentPass = _GetFramePass(passIndex);
+    if (!currentPass) {
+        return false;
+    }
+
+    if (passIndex == 0) {
+        // Do not share the AOVs, for the first pass only
+        outTasks = currentPass->GetRenderTasks();
+    } else {
+        // Share AOVs from the previous drawn pass, or pass0 as a fallback
+        const int          previousPassIndex = (idx > 0) ? orderedPassIndices[idx - 1] : 0;
+        hvt::FramePassPtr& previousPass      = _GetFramePass(previousPassIndex);
+        if (!previousPass) {
+            return false;
+        }
+        const hvt::RenderBufferBindings inputAOVs
+            = previousPass->GetRenderBufferBindingsForNextPass(
+                { PXR_NS::HdAovTokens->color, PXR_NS::HdAovTokens->depth });
+        outTasks = currentPass->GetRenderTasks(inputAOVs);
+    }
+#if PXR_VERSION >= 2605
+    if (_sceneGlobalsSceneIndex) {
+        const SdfPath& cameraPath = currentPass->params().renderParams.camera;
+        if (!cameraPath.IsEmpty()) {
+            _sceneGlobalsSceneIndex->SetPrimaryCameraPrimPath(cameraPath);
+        }
+    }
+#endif
+    return true;
+}
+
+void MtohRenderOverride::_PrepareRenderTasks(const std::vector<int>& orderedPassIndices)
+{
+    const int numPasses = static_cast<int>(orderedPassIndices.size());
+    for (int idx = 0; idx < numPasses; ++idx) {
+        HdTaskSharedPtrVector tasks;
+        _GetPassRenderTasks(orderedPassIndices, idx, tasks);
+    }
+}
+
+void MtohRenderOverride::_DrawPasses(const std::vector<int>& orderedPassIndices)
+{
+    const int numPasses = static_cast<int>(orderedPassIndices.size());
+    for (int idx = 0; idx < numPasses; ++idx) {
+        MH_PROFILE_SCOPE("MayaHydra frame pass");
+        // Taken again right before each pass renders: a pass reads the AOVs of the
+        // one before it, which are known only once that one has rendered.
+        HdTaskSharedPtrVector passTasks;
+        if (_GetPassRenderTasks(orderedPassIndices, idx, passTasks)) {
+            _GetFramePass(orderedPassIndices[idx])->Render(passTasks);
+        }
+    }
+}
+
 int MtohRenderOverride::_GetNumVisibleFramePasses() const
 {
     const MIntArray& framePassesVisible
@@ -4247,6 +4830,7 @@ int MtohRenderOverride::_GetNumVisibleFramePasses() const
 void MtohRenderOverride::_ClearFramePassesData()
 {
     _framePassesData.clear();
+    _renderThreadPassIndices.clear();
 }
 
 void MtohRenderOverride::_CreateFramePass(
@@ -4392,6 +4976,59 @@ void MtohRenderOverride::_CreateFramePassesData()
                   }
                };
     }
+}
+
+bool MtohRenderOverride::_PanelIsVisibleWithMotionBlur(const MString& panelName)
+{
+    M3dView view;
+    if (M3dView::getM3dViewFromModelPanel(panelName, view) != MS::kSuccess || !view.isVisible()) {
+        return false;
+    }
+#ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
+    return view.motionBlur();
+#else
+    // No per-viewport toggle: every visible viewport blurs its camera, and the global shutter
+    // (mtohMotionSampleStart/End) decides whether there is any motion blur.
+    return true;
+#endif
+}
+
+void MtohRenderOverride::_UpdateMotionBlurredCamera(
+    const std::string& panelKey,
+    const SdfPath&     cameraPath)
+{
+    if (!_mayaViewportSceneIndex) {
+        return;
+    }
+    const bool blurred = _rendererDesc.supportsMotionBlur && _PanelIsVisibleWithMotionBlur(MString(panelKey.c_str()));
+    _mayaViewportSceneIndex->SetMotionBlurredCamera(panelKey, blurred ? cameraPath : SdfPath());
+}
+
+void MtohRenderOverride::_UpdateMotionBlurRequest()
+{
+    // Does any visible panel this override draws have motion blur on?
+    bool anyPanelHasMotionBlur = false;
+    for (const auto& panelAndCallbacks : _renderPanelCallbacks) {
+        if (_PanelIsVisibleWithMotionBlur(panelAndCallbacks.first)) {
+            anyPanelHasMotionBlur = true;
+        } else if (_mayaViewportSceneIndex) {
+            // If the panel is hidden, set shutterOpen/Close to 0. Render delegates decide whether a
+            // camera has motion blur based on the shutter values. We want to avoid motion sampling
+            // for panels that are not visible.
+            _mayaViewportSceneIndex->SetMotionBlurredCamera(
+                std::string(panelAndCallbacks.first.asChar()), SdfPath());
+        }
+    }
+    _motionBlurRequested = _rendererDesc.supportsMotionBlur && anyPanelHasMotionBlur;
+
+#if defined(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+    // Give Maya shutter values for the EM to evaluate.
+    MayaHydraParams params = _globals.delegateParams;
+    params.motionBlurRequested = _motionBlurRequested;
+    const GfInterval window = MayaHydraSceneIndex::SamplingInterval(params);
+    MHWRender::MRenderItemOverrideRegistry::setShutter(
+        static_cast<float>(window.GetMin()), static_cast<float>(window.GetMax()));
+#endif
 }
 
 void MtohRenderOverride::_SetRenderPurposeTags(const MayaHydraParams& delegateParams)

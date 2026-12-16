@@ -92,16 +92,18 @@ private:
     MayaColorPreferencesTranslator& operator=(const MayaColorPreferencesTranslator&) = delete;
     MayaColorPreferencesTranslator& operator=(MayaColorPreferencesTranslator&&) = delete;
 
-    void trackRGBAColor(const std::string& mayaColorName, const PXR_NS::TfToken& fvpColorToken);
-    void trackIndexedColor(
+    bool trackRGBAColor(const std::string& mayaColorName, const PXR_NS::TfToken& fvpColorToken);
+    bool trackIndexedColor(
         const std::string&     mayaColorName,
         const std::string&     colorTableName,
         const PXR_NS::TfToken& fvpColorToken);
 
     static void onPreferencesChanged(void* clientData);
-    void        syncPreferences();
+    static void onIdle(void* clientData);
+    bool        syncPreferences();
 
     MCallbackIdArray                            _callbackIds;
+    MCallbackId                                 _idleCallbackId = 0;
     std::map<PXR_NS::TfToken, MayaRGBAColor>    _rgbaColorsCache;
     std::map<PXR_NS::TfToken, MayaIndexedColor> _indexedColorsCache;
 };

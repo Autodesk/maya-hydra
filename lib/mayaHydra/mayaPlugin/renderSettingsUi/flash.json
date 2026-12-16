@@ -55,18 +55,24 @@
       ]
     },
     {
-      "id": "motionBlurDepthOfField",
-      "label": "Motion blur and depth of field",
-      "collapsed": true,
+      "id": "motionBlur",
+      "label": "Motion blur",
+      "collapsed": false,
       "settings": [
-        {"key": "hdFlash:motionBlurEnabled", "label": "Motion blur"},
         {"key": "hdFlash:motionBlurSamples", "label": "Motion blur samples"},
         {"key": "hdFlash:motionBlurIntensity", "label": "Motion blur intensity"},
         {"key": "hdFlash:motionBlurMaxRadius", "label": "Motion blur max radius"},
         {"key": "hdFlash:motionBlurMaxDilateTiles", "label": "Motion blur max dilate tiles"},
         {"key": "hdFlash:motionBlurCenterBias", "label": "Motion blur center bias"},
         {"key": "hdFlash:motionBlurDepthGateStill", "label": "Depth gate, still (px)"},
-        {"key": "hdFlash:motionBlurDepthGateMove", "label": "Depth gate, moving (px)"},
+        {"key": "hdFlash:motionBlurDepthGateMove", "label": "Depth gate, moving (px)"}
+      ]
+    },
+    {
+      "id": "depthOfField",
+      "label": "Depth of field",
+      "collapsed": false,
+      "settings": [
         {"key": "hdFlash:dofSamples", "label": "DOF samples"},
         {"key": "hdFlash:dofMaxCoCRadius", "label": "DOF max CoC radius"}
       ]

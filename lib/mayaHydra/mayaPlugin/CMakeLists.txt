@@ -7,7 +7,6 @@ add_library(${TARGET_NAME} SHARED)
 # -----------------------------------------------------------------------------
 target_sources(${TARGET_NAME} 
     PRIVATE
-        colorNotFoundException.cpp
         envSettings.cpp
         mayaColorPreferencesTranslator.cpp
         optionalSceneIndexPlugins.cpp
@@ -73,6 +72,14 @@ if (MAYA_HAS_VIEW_SELECTED_OBJECT_API)
     )
 endif()
 
+# The per-viewport motion blur toggle (M3dView::motionBlur).
+if (MAYA_HAS_VIEW_MOTION_BLUR_API)
+    target_compile_definitions(${TARGET_NAME}
+        PRIVATE
+            MAYA_HAS_VIEW_MOTION_BLUR_API=1
+    )
+endif()
+
 # plugin.cpp registers the render item override creator through Maya's private
 # render-item override API.
 if (MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
@@ -129,14 +136,16 @@ target_link_libraries(${TARGET_NAME}
 )
 
 # -----------------------------------------------------------------------------
-# hover highlighting (Qt)
+# hover highlighting and mouse release tracking (Qt)
 # -----------------------------------------------------------------------------
-# Hover highlighting reads the cursor through a Qt event filter. Qt6 is found
-# only when the Maya devkit ships it; without it, everything but hover works.
+# Hover highlighting reads the cursor through a Qt event filter, and the render
+# thread pipeline redraws once a click ends through another. Qt6 is found only
+# when the Maya devkit ships it; without it, everything but hover works.
 if(Qt6_FOUND)
     target_sources(${TARGET_NAME}
         PRIVATE
             hoverEventFilter.cpp
+            mouseReleaseEventFilter.cpp
     )
     target_link_libraries(${TARGET_NAME}
         PRIVATE

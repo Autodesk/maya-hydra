@@ -219,6 +219,8 @@ public:
     VtValue GetMaterialResource(const SdfPath& id);
 
     GfInterval GetCurrentTimeSamplingInterval() const;
+    // The window motion samples are taken in with these parameters.
+    static GfInterval SamplingInterval(const MayaHydraParams& params);
 
     /// The current Maya frame, captured on the main thread at the start of
     /// UpdateRenderItems. For code reached during Hydra sync - velocity
@@ -287,8 +289,7 @@ public:
             return 0;
         }
         // Fast path 1 sample at current-frame
-        if (maxSampleCount == 1
-            || (!GetParams().motionSamplesEnabled() && GetParams().motionSampleStart == 0)) {
+        if (maxSampleCount == 1 || !GetParams().motionSamplesEnabled()) {
             times[0] = 0.0f;
             samples[0] = getValue();
             return 1;
@@ -346,8 +347,13 @@ public:
     static void SetRenderItemOverrideEnabled(bool enabled) { _renderItemOverrideEnabled = enabled; }
     static bool IsRenderItemOverrideEnabled() { return _renderItemOverrideEnabled; }
 
-private:
+    /// Set while a render thread may be inside Hydra sync between render ops. Removals a
+    /// Maya callback asks for are then queued and applied by the next UpdateRenderItems,
+    /// which the render override runs behind its render thread interlock. Turning it off
+    /// applies whatever is queued. Main thread.
+    void SetDeferCallbackRemovals(bool defer);
 
+private:
     MayaHydraSceneIndex(
         const MayaHydraInitData& initData,
         bool interactive);
@@ -425,6 +431,12 @@ private:
 
     // See GetCurrentFrame().
     double _currentFrame = 0.0;
+
+    // See SetDeferCallbackRemovals(): render item fast ids whose removal waits for the next
+    // UpdateRenderItems.
+    bool             _deferCallbackRemovals = false;
+    std::vector<int> _deferredRenderItemRemovals;
+    void             _ApplyDeferredRenderItemRemovals();
 
     // Velocity motion samples (MAYAHYDRA_MOTION_SAMPLING_MODE=velocity): adapters
     // whose last published keys carry motion. A frame that brings an adapter no

@@ -520,7 +520,6 @@ void MayaHydraRenderItemAdapter::UpdateFromDelta(const UpdateFromDeltaData& data
     // Per-stream dirty decisions, emitted after the geometry loop once the data
     // has actually been read (a dirty without a corresponding data update would
     // be a false promise to the render delegate).
-    // (Vertex colors: add a flag here once the kColor read in _ReadVertexStream is wired in.)
     _StreamDirty dirty;
 
     // The semantics this geometry supplies, scanned once for the stream reads and for the end of
@@ -554,6 +553,8 @@ void MayaHydraRenderItemAdapter::UpdateFromDelta(const UpdateFromDeltaData& data
         = (isMesh && texcoordStreamsAppeared)
         || (isMesh && present.tangents
             && _StoredStreamCount(MayaHydraAdapterTokens->tangents) == 0)
+        || (present.vertexColors
+            && _StoredStreamCount(MayaHydraAdapterTokens->vertexColor) == 0)
         || (useMayaNormals && present.normals && !normalsStreamWasRead);
 
     // If VP2 has no normals stream, publish a constant normal when we have one. We set
@@ -611,6 +612,7 @@ void MayaHydraRenderItemAdapter::UpdateFromDelta(const UpdateFromDeltaData& data
         };
         clearAbsent(published.normals, _normals, dirty.normals);
         clearAbsent(published.tangents, _tangents, dirty.tangents);
+        clearAbsent(published.vertexColors, _vertexColors, dirty.vertexColors);
         if (texcoordStreamsDisappeared)
         {
             _ClearAbsentTexcoordStreams(geom, vertexBuffercount, dirty);
@@ -630,6 +632,9 @@ void MayaHydraRenderItemAdapter::UpdateFromDelta(const UpdateFromDeltaData& data
     }
     if (dirty.normals) {
         notifier.dirtyNormals();
+    }
+    if (dirty.vertexColors) {
+        notifier.dirtyPrimvar(MayaHydraAdapterTokens->vertexColor);
     }
     for (const TfToken& name : dirty.customPrimvars) {
         notifier.dirtyPrimvar(name);
@@ -677,6 +682,10 @@ void MayaHydraRenderItemAdapter::UpdateFromDelta(const UpdateFromDeltaData& data
             const size_t numTangents = _tangents.size();
             if (numTangents > 0 && (maxIndex < (int64_t)numTangents - 1)) {
                 _tangents.resize(maxIndex + 1);
+            }
+            const size_t numVertexColors = _vertexColors.size();
+            if (numVertexColors > 0 && (maxIndex < (int64_t)numVertexColors - 1)) {
+                _vertexColors.resize(maxIndex + 1);
             }
             for (auto& entry : _customStreams) {
                 std::visit(
@@ -949,11 +958,25 @@ void MayaHydraRenderItemAdapter::_ReadVertexStream(
             }
         }
         break;
-        case MGeometry::Semantic::kColor:
-            // Vertex color sets (per-vertex displayColor) are not yet read from the
-            // vertex buffer. When adding support: read the buffer here and store the
-            // result, then uncomment notifier.dirtyVertexColors() in the geomChanged
-            // block above so the render delegate is notified only once data is live.
+        case MGeometry::Semantic::kColor: {
+            // Vertex colors, published as the vertexColor primvar
+            int colorsCount = 0;
+            const unsigned int originalColorsCount = mvb->vertexCount();
+            if (topoChanged) {
+                colorsCount = originalColorsCount;
+            } else {
+                // Keep the previously-determined colors count in case it was truncated.
+                const size_t colorSize = _vertexColors.size();
+                if (colorSize > 0 && colorSize <= originalColorsCount) {
+                    colorsCount = colorSize;
+                } else {
+                    colorsCount = originalColorsCount;
+                }
+            }
+
+            _CopyFloatStream(mvb, colorsCount, _vertexColors);
+            dirty.vertexColors = true;
+        }
         break;
         default:
         break;
@@ -976,6 +999,7 @@ MayaHydraRenderItemAdapter::_GetStreamPresence(MGeometry* geom, int vertexBuffer
             present.texcoordStreams |= (uint64_t{1} << vbIdx);
         } break;
         case MGeometry::Semantic::kTangent: present.tangents = true; break;
+        case MGeometry::Semantic::kColor: present.vertexColors = true; break;
         default: break;
         }
     }
@@ -1046,6 +1070,7 @@ void MayaHydraRenderItemAdapter::_EndGeometryUpdate(
         dirty.positions = true;
         dirty.uvs = true;
         dirty.tangents = true;
+        dirty.vertexColors = true;
         dirty.normals = useMayaNormals;
         for (const auto& entry : _customStreams) {
             dirty.customPrimvars.insert(entry.first);
@@ -1078,6 +1103,9 @@ VtValue MayaHydraRenderItemAdapter::Get(const TfToken& key)
     }
     if (key == MayaHydraAdapterTokens->st) {
         return VtValue(_uvs);
+    }
+    if (key == MayaHydraAdapterTokens->vertexColor) {
+        return VtValue(_vertexColors);
     }
     if (key == HdTokens->displayColor) {
         return VtValue(GfVec4f(
@@ -1132,6 +1160,9 @@ size_t MayaHydraRenderItemAdapter::_StoredStreamCount(const TfToken& primvar) co
     if (primvar == MayaHydraAdapterTokens->tangents) {
         return _tangents.size();
     }
+    if (primvar == MayaHydraAdapterTokens->vertexColor) {
+        return _vertexColors.size();
+    }
     return 0;
 }
 
@@ -1175,6 +1206,10 @@ MayaHydraRenderItemAdapter::GetPrimvarDescriptors(HdInterpolation interpolation)
         if (useMayaNormals && hasStreamData(UsdGeomTokens->normals)) {
             localDescs.push_back(
                 { UsdGeomTokens->normals, interpolation, HdPrimvarRoleTokens->normal }); //Normals
+        }
+        if (hasStreamData(MayaHydraAdapterTokens->vertexColor)) {
+            localDescs.push_back(
+                { MayaHydraAdapterTokens->vertexColor, interpolation, HdPrimvarRoleTokens->color }); //Vertex colors
         }
         // Also use HdInterpolationVertex for UV/Tangent, same as Normal
         // The vertex buffers in MRenderItem was already expanded as per-face-vertex

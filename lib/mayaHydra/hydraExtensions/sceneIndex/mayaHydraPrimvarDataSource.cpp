@@ -15,6 +15,7 @@
 //
 
 #include "mayaHydraPrimvarDataSource.h"
+#include "mhContributingSampleTimes.h"
 
 #include <mayaHydraLib/adapters/adapter.h>
 #include <mayaHydraLib/adapters/renderItemAdapter.h>
@@ -23,6 +24,7 @@
 
 #if defined(USD_HAS_GPU_BUFFER_SHARING)
 #include <mayaHydraLib/adapters/mhExtGpuStreams.h>
+#include <mayaHydraLib/renderThread/renderThreadCaptureSceneIndex.h>
 
 #include <pxr/imaging/hd/extGpuBufferSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
@@ -42,9 +44,11 @@ namespace {
 
 /// CPU fallback paired with an extGpuBuffer primvar. Constructing the
 /// datasource does not touch the buffer; only GetValue() reads the shared GL
-/// buffer and materializes a VtArray.
+/// buffer and materializes a VtArray, so the render thread capture keeps it by
+/// reference rather than forcing that readback.
 class _ExtGpuBufferLazyValueDataSource final
     : public HdSampledDataSource
+    , public MAYAHYDRA_NS_DEF::RenderThreadCaptureByReference
 {
 public:
     HD_DECLARE_DATASOURCE(_ExtGpuBufferLazyValueDataSource);
@@ -230,17 +234,12 @@ bool MayaHydraPrimvarValueDataSource::GetContributingSampleTimesForInterval(
     std::vector<Time>* outSampleTimes)
 {
     _EnsureSamples();
-    if (_samples.size() <= 1) {
-        return false;
-    }
-    if (outSampleTimes) {
-        outSampleTimes->clear();
-        outSampleTimes->reserve(_samples.size());
-        for (const auto& sample : _samples) {
-            outSampleTimes->push_back(sample.first);
-        }
-    }
-    return true;
+    return MayaHydra::MhContributingSampleTimes(
+        _samples.size(),
+        [this](size_t i) { return _samples[i].first; },
+        startTime,
+        endTime,
+        outSampleTimes);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

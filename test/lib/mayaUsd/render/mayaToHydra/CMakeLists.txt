@@ -24,6 +24,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testSceneStat.py|disabledOn:HdFlash:HYDRA-2670 # HYDRA-2670 : Scene statistics report 1 primitive instead of 3
     testImageDiffing.py
     testMtohCommand.py
+    testMotionBlurPerViewport.py
     testBasicRender.py
     testDagChanges.py
     testMeshes.py|disabledOn:HdFlash:HYDRA-2665 # HYDRA-2665 : Inconsistent number of prims reported
@@ -36,6 +37,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testSelectNonDagNodes.py
     testStageAddPrim.py
     testTransforms.py
+    testSkinnedMeshCachedPlayback.py
     testRefinement.py|disabledOn:HdFlash:AGP-1034,AGP-1035|disabledOn:maya2027,lin:HYDRA-1893 # AGP-1034 & AGP-1035 : Cubic basisCurves and refinement not working in Flash
 	testNewSceneWithStage.py
     testUsdStageInvalidateNativeInstances.py
@@ -61,12 +63,13 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     testObjectTemplate.py
     testStandardSurface.py
     testOpenPBRSurface.py
-    testFlowViewportAPI.py
-    testStagePayloadsReferences.py
+    testFlowViewportAPI.py|disabledOn:HdFlash,osx:HYDRA-2339 # HYDRA-2339 : fails with Flash on OSX
+    testStagePayloadsReferences.py|disabledOn:HdFlash,osx:HYDRA-2339 # HYDRA-2339 : fails with Flash on OSX
     testNurbsPrimitives.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
     testCurveTools.py
     testPolygonPrimitives.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
     testFootPrintNode.py
+    testExternalShapeAdapter.py
     testBackgroundColor.py
     testGrid.py
     testUsdTextureToggle.py
@@ -120,8 +123,9 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testUsdNestedNativeInstancePicking.py
     cpp/testUsdPickKind.py
     cpp/testPickingTwoRenderOverrides.py # Skips itself unless both Storm and Flash are registered
+    cpp/testPickingSharedFramePasses.py
     cpp/testNurbsSurfaces.py
-    cpp/testGeomSubsetsPicking.py|disabledOn:HdFlash:HYDRA-2672 # HYDRA-2672 : Geom subset picking doesn't update UFE selection
+    cpp/testGeomSubsetsPicking.py
     cpp/testSinglePicking.py
     cpp/testSceneIndexDirtying.py
     cpp/testFvpDirtyNotifier.py
@@ -190,6 +194,14 @@ if(MAYA_APP_VERSION VERSION_GREATER 2027 AND USD_VERSION VERSION_GREATER_EQUAL "
     )
 endif()
 
+# OpenUSD 26.05 added the verification this test relies on: an unsafe scene index
+# invalidation sent during SyncAll (HdSceneIndexAdapterSceneDelegate::PrimsDirtied).
+if(USD_VERSION VERSION_GREATER_EQUAL "0.26.05")
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        testCameraTransformSyncAll.py
+    )
+endif()
+
 #Add this test only if the MayaUsd_FOUND (so also MAYAUSDAPI_LIBRARY) has been found during compile time.
 if(MayaUsd_FOUND)
     list(APPEND INTERACTIVE_TEST_SCRIPT_FILES testMayaUsdAPIUsage.py)
@@ -227,9 +239,26 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_VP2_RENDER_DELEGATE
 	testDataProducerSelHighlight.py|disabledOn:osx:HYDRA-1127 # HYDRA-1127 : refinedWire not working on OSX
 )
 
+# Only registered when Maya has the render item override API. With it, they run
+# whatever MAYAHYDRA_RENDER_ITEM_OVERRIDE says: both paths draw the same images.
+if(MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        testSmoothCage.py
+        testMapBorder.py
+        testCulling.py
+        testSmoothMaterials.py
+    )
+endif()
+
 # Interactive unit test scripts for Hydra Generative Procedurals.
 set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_GENERATIVE_PROCEDURAL
     cpp/testHydraGenerativeProcedural.py
+)
+
+# MAYAHYDRA_PIPELINE_OVERLAP is read once per process, so these scripts get their own
+# registration.
+set(INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_PIPELINE_OVERLAP
+    testRenderThreadOverlap.py
 )
 
 # Interactive unit test scripts that run with the render item override off
@@ -238,6 +267,8 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_DISABLE_RENDER_ITEM_OVERRIDE
     testMayaComponentsPicking.py|disabledOn:osx:HYDRA-1882 # HYDRA-1882 : Crash in HdxOitResolveTask on OSX | HYDRA-2605 : Component overlays are not carried by the render item override
     testUnneededHighlightWire.py # A render item override carrier's wire is always translated, then hidden
     testCustomMaterial.py # Covers the custom vertex buffer to primvar translation of the stock render item path
+    testVertexColors.py # Covers the kColor vertex stream to vertexColor primvar translation of the stock render item path
+    testVertexColorsMaterialX.py|depOnPlugins:lookdevx # Covers the MaterialX geomcolor to vertexColor primvar translation
 )
 
 # Every interactive test runs in both selection highlighting modes: the primary
@@ -292,6 +323,15 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     testOutlineRefinement.py
     testOutlinePointInstances.py
     testOutlineNativeInstances.py
+    # Their reference images are outline-mode images; a highlight wire would draw over
+    # testMapBorder's border.
+    testSmoothCage.py
+    testMapBorder.py
+    # Mode-independent: nothing is selected, so there is no highlight to differ.
+    testCulling.py
+    testSmoothMaterials.py
+    testExternalShapeAdapter.py
+    testCameraTransformSyncAll.py
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py
@@ -338,6 +378,26 @@ foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_MESH_ADAPTER})
         PYTHON_SCRIPT ${test_filename}
         ENV
             "MAYA_HYDRA_USE_MESH_ADAPTER=1"
+            "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
+            ${mode_env}
+    )
+
+    # Assign a CTest label to these tests for easy filtering.
+    apply_labels_to_test("${all_labels}" ${target})
+
+endforeach()
+
+# Enable the render thread, using interactive Maya with UI.
+foreach(script ${INTERACTIVE_TEST_SCRIPT_FILES_ENABLE_PIPELINE_OVERLAP})
+    get_testfile_and_labels(all_labels test_filename ${script})
+    mayaHydra_primary_mode_env(mode_env ${test_filename})
+    mayaUsd_get_unittest_target(target ${test_filename})
+    set(target "${target}_overlap")
+    mayaUsd_add_test(${target}
+        INTERACTIVE
+        PYTHON_SCRIPT ${test_filename}
+        ENV
+            "MAYAHYDRA_PIPELINE_OVERLAP=1"
             "MAYAUSD_DISABLE_VP2_RENDER_DELEGATE=1"
             ${mode_env}
     )

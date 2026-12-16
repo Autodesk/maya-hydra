@@ -16,6 +16,8 @@ target_sources(${TARGET_NAME}
         mixedUtils.cpp
         mhWireframeColorInterfaceImp.cpp
         mhLeadObjectPathTracker.cpp
+        mhMayaNodePathMapperRegistration.cpp
+        mhMayaNodePathTracker.cpp
         mhSharedGLContext.cpp
         profilingUtils.cpp
         tokens.cpp
@@ -33,6 +35,8 @@ set(HEADERS
     mixedUtils.h
     mhWireframeColorInterfaceImp.h
     mhLeadObjectPathTracker.h
+    mhMayaNodePathMapperRegistration.h
+    mhMayaNodePathTracker.h
     mhSceneModifiedGuard.h
     mhSharedGLContext.h
     profilingUtils.h
@@ -102,6 +106,11 @@ endif()
 if (MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
     target_compile_definitions(${TARGET_NAME}
         PRIVATE MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE=1)
+endif()
+
+if (MAYA_HAS_VIEW_MOTION_BLUR_API)
+    target_compile_definitions(${TARGET_NAME}
+        PUBLIC MAYA_HAS_VIEW_MOTION_BLUR_API=1)
 endif()
 
 # PUBLIC: consumers include gpuRenderItemAdapter.h and mhExtGpuBufferBridge.h under it.
@@ -185,16 +194,9 @@ mayaUsd_promoteHeaderList(
 # -----------------------------------------------------------------------------
 # install
 # -----------------------------------------------------------------------------
-set(LIBFILENAME ${CMAKE_SHARED_LIBRARY_PREFIX}${TARGET_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX})
-set(PLUG_INFO_PATH "plugInfo.json")
-set(SHADER_DEFS_PATH 
+set(SHADER_DEFS_PATH
 "shaderDefs.usda"
 )
-
-set(PLUG_INFO_LIBRARY_PATH "../../../${LIBFILENAME}")
-set(PLUG_INFO_RESOURCE_PATH "resources")
-
-configure_file(${PLUG_INFO_PATH} ${CMAKE_CURRENT_BINARY_DIR}/${PLUG_INFO_PATH})
 
 # configure shader files
 foreach(X ${SHADER_DEFS_PATH})
@@ -207,12 +209,6 @@ install(TARGETS ${TARGET_NAME}
         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib
         RUNTIME
         DESTINATION ${CMAKE_INSTALL_PREFIX}/lib
-)
-
-install(FILES 
-            ${CMAKE_CURRENT_BINARY_DIR}/${PLUG_INFO_PATH}
-        DESTINATION 
-            ${CMAKE_INSTALL_PREFIX}/lib/usd/mayaHydraLib/resources
 )
 
 # install shaders
@@ -242,4 +238,5 @@ endif()
 # -----------------------------------------------------------------------------
 add_subdirectory(adapters)
 add_subdirectory(pick)
+add_subdirectory(renderThread)
 add_subdirectory(sceneIndex)
