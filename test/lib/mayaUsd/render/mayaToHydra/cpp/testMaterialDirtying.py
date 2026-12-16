@@ -57,6 +57,15 @@ class TestMaterialDirtying(mtohUtils.MayaHydraBaseTestCase):
         with PluginLoaded('mayaHydraCppTests'):
             cmds.mayaHydraCppTest(f="MaterialDirtying.testShaderColorUpdatesMaterialNetwork")
 
+    # What: one setAttr on a shader input should dirty the material once (node-dirty and
+    #       attribute-changed must not each dirty it).
+    # How: setup the scene, then run the C++ test that sets the diffuse and counts the notices.
+    # Expect: exactly one material dirty.
+    def test_shaderSetAttrDirtiesMaterialOnce(self):
+        self.setupScene()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(f="MaterialDirtying.testShaderSetAttrDirtiesMaterialOnce")
+
     # What: a node-dirty on a dynamic attribute of the shader, without an attribute-changed
     #       message, should dirty primvars only (Attribute Editor slider drag).
     # How: setup the scene, then run the C++ test that dgdirties the attribute and checks notices.
