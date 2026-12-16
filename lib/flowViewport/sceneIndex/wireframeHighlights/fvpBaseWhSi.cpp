@@ -366,7 +366,7 @@ public:
         HdContainerDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache);
+        const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache);
 
     TfTokenVector GetNames() override;
 
@@ -376,7 +376,7 @@ private:
     HdContainerDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& _displacementCache;
+    std::shared_ptr<Fvp::MaterialDisplacementCache> const _displacementCache;
 };
 
 class _MaterialBlockingVectorDataSource : public HdVectorDataSource {
@@ -387,7 +387,7 @@ public:
         HdVectorDataSourceHandle const &inputDataSource,
         HdSceneIndexBaseRefPtr const &inputSceneIndex,
         const TfToken& materialPathToken, 
-        std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache);
+        const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache);
 
     size_t GetNumElements() override;
 
@@ -397,14 +397,14 @@ private:
     HdVectorDataSourceHandle const _inputDataSource;
     HdSceneIndexBaseRefPtr const _inputSceneIndex;
     TfToken const _materialPathToken;
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& _displacementCache;
+    std::shared_ptr<Fvp::MaterialDisplacementCache> const _displacementCache;
 };
 
 _MaterialBlockingContainerDataSource::_MaterialBlockingContainerDataSource(
     HdContainerDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken&                                    materialPathToken,
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache)
+    const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -444,18 +444,10 @@ HdDataSourceBaseHandle _MaterialBlockingContainerDataSource::Get(const TfToken& 
     if (name == _materialPathToken) {
         auto childPathDataSource = HdTypedSampledDataSource<SdfPath>::Cast(childDataSource);
         if (childPathDataSource) {
-            auto materialPath = childPathDataSource->GetTypedValue(0);
-            bool hasDisplacement = false;
-            
-            auto cacheIt = _displacementCache.find(materialPath);
-            if (cacheIt != _displacementCache.end()) {
-                hasDisplacement = cacheIt->second;
-            } else {
-                auto materialPrim = _inputSceneIndex->GetPrim(materialPath);
-                hasDisplacement = Fvp::MaterialHasDisplacement(materialPrim);
-                _displacementCache.emplace(materialPath, hasDisplacement);
-            }
-            
+            const SdfPath materialPath = childPathDataSource->GetTypedValue(0);
+            const bool hasDisplacement = _displacementCache->GetOrCompute(materialPath, [&]() {
+                return Fvp::MaterialHasDisplacement(_inputSceneIndex->GetPrim(materialPath));
+            });
             if (hasDisplacement) {
                 return childDataSource;
             }
@@ -470,7 +462,7 @@ _MaterialBlockingVectorDataSource::_MaterialBlockingVectorDataSource(
     HdVectorDataSourceHandle const &inputDataSource,
     HdSceneIndexBaseRefPtr const &inputSceneIndex,
     const TfToken& materialPathToken, 
-    std::unordered_map<SdfPath, bool, SdfPath::Hash>& displacementCache)
+    const std::shared_ptr<Fvp::MaterialDisplacementCache>& displacementCache)
   : _inputDataSource(inputDataSource),
     _inputSceneIndex(inputSceneIndex),
     _materialPathToken(materialPathToken), 
@@ -724,6 +716,11 @@ void BaseWhSi::_PrimsAdded(
     const HdSceneIndexBase &sender,
     const HdSceneIndexObserver::AddedPrimEntries &entries)
 {
+    // Prims can be re-added without being removed first (resync), so drop their cached
+    // displacement. Done before notifying, as observers can read the bindings right away.
+    for (const auto& entry : entries) {
+        _materialDisplacementCache->Erase(entry.primPath);
+    }
     _SendPrimsAdded(entries);
     HdSceneIndexObserver::AddedPrimEntries filteredEntries;
     for (const auto& entry : entries) {
@@ -748,10 +745,14 @@ void BaseWhSi::_PrimsRemoved(
     const HdSceneIndexBase &sender,
     const HdSceneIndexObserver::RemovedPrimEntries &entries)
 {
+    // A removed entry removes its whole subtree. Done before notifying, as observers can read
+    // the bindings right away.
+    for (const auto& entry : entries) {
+        _materialDisplacementCache->EraseSelfAndDescendants(entry.primPath);
+    }
     _SendPrimsRemoved(entries);
     HdSceneIndexObserver::RemovedPrimEntries filteredEntries;
     for (const auto& entry : entries) {
-        _materialDisplacementCache.erase(entry.primPath);
         if (!IsExcludedPath(entry.primPath)) {
             filteredEntries.emplace_back(entry);
             auto itFullySelectedPath = FindSelfOrFirstChild(entry.primPath, _fullySelectedPaths);
@@ -767,18 +768,20 @@ void BaseWhSi::_PrimsDirtied(
     const HdSceneIndexBase &sender,
     const HdSceneIndexObserver::DirtiedPrimEntries &entries)
 {
-    _SendPrimsDirtied(entries);
-
     static const HdDataSourceLocator materialLocator   = HdMaterialSchema::GetDefaultLocator();
     static const HdDataSourceLocator selectionsLocator = HdSelectionsSchema::GetDefaultLocator();
+
+    // Done before notifying, as observers can read the bindings right away.
+    for (const auto& entry : entries) {
+        if (entry.dirtyLocators.Intersects(materialLocator)) {
+            _materialDisplacementCache->Erase(entry.primPath);
+        }
+    }
+    _SendPrimsDirtied(entries);
 
     HdSceneIndexObserver::DirtiedPrimEntries filteredEntries;
     std::vector<SdfPath> selectionChangePaths;
     for (const auto& entry : entries) {
-        if (entry.dirtyLocators.Intersects(materialLocator)) {
-            _materialDisplacementCache.erase(entry.primPath);
-        }
-
         // perform those two fast checks before executing IsExcludedPath
         const bool needsDirtyProcessing = NeedsDirtyProcessing(entry);
         const bool needsSelectionUpdate = entry.dirtyLocators.Intersects(selectionsLocator);

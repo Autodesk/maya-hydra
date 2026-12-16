@@ -25,7 +25,11 @@
 #include <pxr/imaging/hd/selectionSchema.h>
 
 #include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <set>
+#include <shared_mutex>
 
 namespace FVP_NS_DEF {
 
@@ -36,6 +40,57 @@ enum InstancingPathsCollectionDirection {
     Prototypes = 1 << 0,
     InstancedBy = 1 << 1,
     Bidirectional = Prototypes | InstancedBy
+};
+
+/// Caches whether a material has displacement, by material path.
+///
+/// Thread-safe: it is queried from material binding data sources, which Hydra
+/// can read in parallel (e.g. HdsiUnboundMaterialPruningSceneIndex::_PrimsAdded).
+class MaterialDisplacementCache
+{
+public:
+    /// Returns the cached value for \p materialPath, calling \p compute on a miss.
+    /// \p compute is called without holding the lock. Lookups take a shared lock, so
+    /// concurrent readers don't block each other once the cache is warm.
+    template <typename Compute>
+    bool GetOrCompute(const PXR_NS::SdfPath& materialPath, Compute&& compute)
+    {
+        {
+            std::shared_lock<std::shared_mutex> lock(_mutex);
+            const auto it = _cache.find(materialPath);
+            if (it != _cache.end()) {
+                return it->second;
+            }
+        }
+        const bool hasDisplacement = compute();
+        std::unique_lock<std::shared_mutex> lock(_mutex);
+        _cache.emplace(materialPath, hasDisplacement);
+        return hasDisplacement;
+    }
+
+    void Erase(const PXR_NS::SdfPath& materialPath)
+    {
+        std::unique_lock<std::shared_mutex> lock(_mutex);
+        _cache.erase(materialPath);
+    }
+
+    /// Erases \p path and all its descendants, e.g. when a subtree is removed.
+    void EraseSelfAndDescendants(const PXR_NS::SdfPath& path)
+    {
+        std::unique_lock<std::shared_mutex> lock(_mutex);
+        // Descendants are contiguous after their ancestor in std::map's ordering.
+        const auto itBegin = _cache.lower_bound(path);
+        auto       itEnd = itBegin;
+        while (itEnd != _cache.end() && itEnd->first.HasPrefix(path)) {
+            ++itEnd;
+        }
+        _cache.erase(itBegin, itEnd);
+    }
+
+private:
+    std::shared_mutex _mutex;
+    // Ordered, so that a subtree can be erased.
+    std::map<PXR_NS::SdfPath, bool> _cache;
 };
 
 // Pixar declarePtrs.h TF_DECLARE_REF_PTRS macro unusable, places resulting
@@ -216,7 +271,9 @@ protected:
     std::map<PXR_NS::SdfPath, std::set<SelectionKey>> _primPathsToSelections;
     std::set<PXR_NS::SdfPath> _selectionPaths;
 
-    mutable std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _materialDisplacementCache;
+    // Shared with the material binding data sources, which can outlive this scene index.
+    const std::shared_ptr<MaterialDisplacementCache> _materialDisplacementCache
+        = std::make_shared<MaterialDisplacementCache>();
 };
 
 // Repath instancing-related data sources by replacing srcPrefix with dstPrefix.
