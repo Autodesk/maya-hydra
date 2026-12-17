@@ -138,6 +138,14 @@ bool PassFilteringSceneIndex::_ShouldBeFilteredOut(const SdfPath& primPath) cons
 
     HdSceneIndexPrim prim = inputSceneIndex->GetPrim(primPath);
 
+    // A geomSubset is part of its parent rprim, so it follows the parent's filtering status.
+    // Keeping it after its parent was filtered out makes the render index emulation mark the
+    // missing parent rprim dirty each time the subset is dirtied, which fails a TF_VERIFY in
+    // HdChangeTracker (HYDRA-2746).
+    if (prim.primType == HdPrimTypeTokens->geomSubset) {
+        return _IsFilteredOut(primPath.GetParentPath());
+    }
+
     if (!isRprimType(prim.primType)) {
         if ((prim.primType == FvpGenerativeProceduralTokens->hydraGenerativeProcedural
              || prim.primType == FvpGenerativeProceduralTokens->resolvedHydraGenerativeProcedural) 
@@ -199,10 +207,15 @@ HdSceneIndexObserver::AddedPrimEntries PassFilteringSceneIndex::_UpdateFiltering
 
     if (!isFilteredOut && shouldBeFilteredOut) {
         _SetFilteredOut(primPath, true);
+        // The geomSubset children go first: removing a subset marks its parent rprim dirty in
+        // the render index emulation, so the parent must still be there at that point.
+        _UpdateGeomSubsetChildren(primPath, updatedPrims);
         updatedPrims.emplace_back(primPath, TfToken());
     } else if (isFilteredOut && !shouldBeFilteredOut) {
         _SetFilteredOut(primPath, false);
+        // The parent goes first, for the same reason: adding a subset marks its parent dirty.
         updatedPrims.emplace_back(primPath, GetInputSceneIndex()->GetPrim(primPath).primType);
+        _UpdateGeomSubsetChildren(primPath, updatedPrims);
     } else if (!isFilteredOut && !shouldBeFilteredOut && resync) {
         updatedPrims.emplace_back(primPath, GetInputSceneIndex()->GetPrim(primPath).primType);
     }
@@ -214,6 +227,22 @@ HdSceneIndexObserver::AddedPrimEntries PassFilteringSceneIndex::_UpdateFiltering
     }
 
     return updatedPrims;
+}
+
+void PassFilteringSceneIndex::_UpdateGeomSubsetChildren(
+    const SdfPath& primPath,
+    HdSceneIndexObserver::AddedPrimEntries& updatedPrims)
+{
+    // Only runs when the filtering status of primPath changes, so the cost follows the number
+    // of changed prims, not the scene size.
+    const HdSceneIndexBaseRefPtr& inputSceneIndex = GetInputSceneIndex();
+    for (const SdfPath& childPath : inputSceneIndex->GetChildPrimPaths(primPath)) {
+        if (inputSceneIndex->GetPrim(childPath).primType != HdPrimTypeTokens->geomSubset) {
+            continue;
+        }
+        const auto childUpdates = _UpdateFilteringStatus(childPath, false);
+        updatedPrims.insert(updatedPrims.end(), childUpdates.begin(), childUpdates.end());
+    }
 }
 
 HdSceneIndexObserver::AddedPrimEntries PassFilteringSceneIndex::_RemoveMaterialEntry(const PXR_NS::SdfPath& primPath)
