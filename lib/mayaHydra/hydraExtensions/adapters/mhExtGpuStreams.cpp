@@ -474,6 +474,7 @@ static const char* _ExtStreamNameForKey(const TfToken& key)
     if (key == UsdGeomTokens->normals)           { return "normal"; }
     if (key == MayaHydraAdapterTokens->st)       { return "texture"; }
     if (key == MayaHydraAdapterTokens->tangents) { return "tangent"; }
+    if (key == MayaHydraAdapterTokens->vertexColor) { return "color"; }
     return "custom";
 }
 

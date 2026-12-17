@@ -76,6 +76,7 @@ USD proxies in Viewport 2.0? Some potential reasons include:
   - Maya layers don't show effect
   - Not supported viewport display modes: Xray, Flat Shading
   - Gprims currently don't cast shadows in Storm
+- Hydra Scene Browser: it might be necessary to select the top entry in the scene index chain to see live value updates
 
 ## Limitations with Storm
 - Screen space effects like depth of field and motion blur or Hardware Fog are not supported

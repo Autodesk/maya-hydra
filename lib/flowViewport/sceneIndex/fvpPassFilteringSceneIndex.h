@@ -112,6 +112,12 @@ protected:
 private:
     void _SetFilteredOut(const PXR_NS::SdfPath& primPath, bool filteredOut);
 
+    // Re-evaluates the geomSubset children of primPath after its filtering status changed,
+    // appending their updates to updatedPrims.
+    void _UpdateGeomSubsetChildren(
+        const PXR_NS::SdfPath& primPath,
+        PXR_NS::HdSceneIndexObserver::AddedPrimEntries& updatedPrims);
+
     // Maps a path to whether its prim is filtered out. SdfPathTable keeps hashed
     // lookups while allowing whole subtrees to be erased on prim removal; entries
     // for unfiltered paths (e.g. implicitly inserted ancestors) hold false.

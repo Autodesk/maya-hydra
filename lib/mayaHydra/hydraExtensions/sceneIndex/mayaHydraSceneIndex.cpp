@@ -1266,6 +1266,75 @@ SdfPath MayaHydraSceneIndex::GetCameraPrimPath(const MDagPath& camPath) const
 
 SdfPath MayaHydraSceneIndex::GetDelegateID(TfToken name) { return _ID; }
 
+void MayaHydraSceneIndex::DirtyPrims(const HdSceneIndexObserver::DirtiedPrimEntries& entries)
+{
+    if (_deferDirtyDepth > 0) {
+        if (_isTearingDown) {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        for (const auto& entry : entries) {
+            _deferredDirtyLocators[entry.primPath].insert(entry.dirtyLocators);
+        }
+        return;
+    }
+    HdRetainedSceneIndex::DirtyPrims(entries);
+}
+
+bool MayaHydraSceneIndex::HasDeferredDirty(const SdfPath& id) const
+{
+    const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+    return _deferredDirtyLocators.find(id) != _deferredDirtyLocators.end();
+}
+
+bool MayaHydraSceneIndex::FlushDeferredDirty(const SdfPath& id)
+{
+    // Remove the entry before sending: observers may read the prim while they handle the notice.
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    {
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        const auto                        it = _deferredDirtyLocators.find(id);
+        if (it == _deferredDirtyLocators.end()) {
+            return false;
+        }
+        entries.emplace_back(id, std::move(it->second));
+        _deferredDirtyLocators.erase(it);
+    }
+    if (!_isTearingDown) {
+        HdRetainedSceneIndex::DirtyPrims(entries);
+    }
+    return true;
+}
+
+void MayaHydraSceneIndex::FlushDeferredAdapterDirties()
+{
+    if (_isTearingDown) {
+        return;
+    }
+
+    // Value changes deferred from node-dirty (Attribute Editor drag steps, driven plugs, time
+    // changes): the values are in Maya by now, so the dirties can go out before Hydra syncs.
+    // Send them as one notice rather than one per prim: each notice goes through the whole scene
+    // index chain.
+    HdSceneIndexObserver::DirtiedPrimEntries entries;
+    {
+        const std::lock_guard<std::mutex> lock(_deferredDirtyMutex);
+        if (_deferredDirtyLocators.empty()) {
+            return;
+        }
+        entries.reserve(_deferredDirtyLocators.size());
+        for (auto& [id, locators] : _deferredDirtyLocators) {
+            entries.emplace_back(id, std::move(locators));
+        }
+        _deferredDirtyLocators.clear();
+    }
+    MH_PROFILE_FUNCTION();
+    // A prim removed since its dirty was deferred needs no special handling: the base class
+    // DirtyPrims drops the entries whose path is no longer in the scene index, and a prim
+    // re-created at the same path was already fully dirtied by its added notice.
+    HdRetainedSceneIndex::DirtyPrims(entries);
+}
+
 void MayaHydraSceneIndex::FlushPendingUpdates()
 {
     if (_isTearingDown) {
@@ -1273,6 +1342,8 @@ void MayaHydraSceneIndex::FlushPendingUpdates()
     }
 
     _renderCollectionChanged = false;
+
+    FlushDeferredAdapterDirties();
 
     if (!_materialTagsChanged.empty()) {
         if (IsHdSt()) {
@@ -1518,8 +1589,7 @@ void MayaHydraSceneIndex::SetParams(const MayaHydraParams& params)
             },
             _shapeAdapters);
     }
-    if (oldParams.motionSampleStart != params.motionSampleStart
-        || oldParams.motionSampleEnd != params.motionSampleEnd) {
+    if (SamplingInterval(oldParams) != SamplingInterval(params)) {
         _MapAdapter<MayaHydraRenderItemAdapter>(
             [](MayaHydraRenderItemAdapter* a) {
                 if (a->HasType(HdPrimTypeTokens->mesh) || a->HasType(HdPrimTypeTokens->basisCurves)
@@ -1796,9 +1866,17 @@ SdfPath MayaHydraSceneIndex::GetPrimPath(const MDagPath& dg, bool isSprim) const
     }
 }
 
+GfInterval MayaHydraSceneIndex::SamplingInterval(const MayaHydraParams& params)
+{
+    // For now the window is the global shutter. A camera may author a wider shutter of its own.
+    return params.motionSamplesEnabled()
+        ? GfInterval(params.motionSampleStart, params.motionSampleEnd)
+        : GfInterval(0.0, 0.0);
+}
+
 GfInterval MayaHydraSceneIndex::GetCurrentTimeSamplingInterval() const
 {
-    return GfInterval(_params.motionSampleStart, _params.motionSampleEnd);
+    return SamplingInterval(_params);
 }
 
 HdRenderIndex* MayaHydraSceneIndex::GetRenderIndexPtr()

@@ -21,12 +21,12 @@
 // Custom node translation:
 //    aiPhotometricLight -> sphereLight   (verifyPrimType, attrs)
 //    aiStandIn          -> ArnoldProcedural  (verifyPrimType, dso -> arnold:filename)
-//    aiVolume           -> ArnoldVolume      (verifyPrimType, filename -> arnold:filename)
 //
-// NOTE: aiSkyDomeLight and aiAreaLight are NOT tested via the mayaCustomDagNode
-// path because they have existing maya-hydra adapters (aiSkydomeLightAdapter /
-// aiAreaLightAdapter) that produce domeLight / rectLight prims directly, so
-// mtoaSIP's custom node dispatch never sees them.
+// NOTE: aiSkyDomeLight, aiAreaLight and aiVolume are NOT tested via the
+// mayaCustomDagNode path because they have existing maya-hydra adapters
+// (aiSkydomeLightAdapter / aiAreaLightAdapter / aiVolumeAdapter) that produce
+// domeLight / rectLight / volume prims directly, so mtoaSIP's custom node
+// dispatch never sees them. See testAiVolumeAdapter for aiVolume.
 //
 
 #include "testUtils.h"
@@ -155,49 +155,4 @@ TEST(ArnoldCustomNodes, standInTranslation)
         = HdTypedSampledDataSource<std::string>::Cast(prim.dataSource->Get(kArnoldFilename));
     ASSERT_TRUE(filenameDs) << "arnold:filename not found on ArnoldProcedural";
     EXPECT_EQ(filenameDs->GetTypedValue(0.0f), "/path/to/test.ass");
-}
-
-// What: mtoaSIP re-types aiVolume to ArnoldVolume and maps filename -> arnold:filename.
-// How:  Python creates aiVolume (filename="/path/to/test.vdb") with Arnold renderer.
-// Expect: prim type = ArnoldVolume; arnold:filename = "/path/to/test.vdb".
-TEST(ArnoldCustomNodes, volumeTranslation)
-{
-    auto [argc, argv] = getTestingArgs();
-    ASSERT_GE(argc, 1);
-    const std::string shapeFull(argv[0]);
-    const std::string shapeNamePart = GetShapeNameFromFullPath(shapeFull);
-
-    const SceneIndicesVector& sceneIndices = GetTerminalSceneIndices();
-    ASSERT_GT(sceneIndices.size(), 0u);
-
-    static const TfToken kArnoldVolume("ArnoldVolume");
-    static const TfToken kArnoldFilename("arnold:filename");
-
-    HdSceneIndexBaseRefPtr si
-        = FindTerminalSceneIndexWithPrim(sceneIndices, shapeNamePart, kArnoldVolume);
-    ASSERT_TRUE(si) << "ArnoldVolume prim for '" << shapeNamePart
-                    << "' not found in any scene index";
-
-    SceneIndexInspector inspector(si);
-    PrimEntriesVector   found
-        = inspector.FindPrims(CreatePrimPredicate(shapeNamePart, kArnoldVolume), 1);
-    ASSERT_GE(found.size(), 1u);
-
-    const HdSceneIndexPrim& prim = found.front().prim;
-    ASSERT_EQ(prim.primType, kArnoldVolume);
-    ASSERT_NE(prim.dataSource, nullptr);
-
-    // filename (aiVolume Maya attr) -> arnold:filename
-    // _TranslateVolume prefixes ALL mayaAttributes keys with "arnold:".
-    // The value is stored via _VtValueDataSource, so use the base HdSampledDataSource.
-    auto filenameBase = prim.dataSource->Get(kArnoldFilename);
-    ASSERT_TRUE(filenameBase) << "arnold:filename not found on ArnoldVolume — "
-                                 "all-attrs-as-arnold:* pattern not applied by mtoaSIP";
-
-    // The value is stored via _VtValueDataSource, so use the base HdSampledDataSource.
-    auto filenameDs = HdSampledDataSource::Cast(filenameBase);
-    ASSERT_TRUE(filenameDs) << "arnold:filename is not a sampled data source";
-    const VtValue filenameVal = filenameDs->GetValue(0.0f);
-    ASSERT_TRUE(filenameVal.IsHolding<std::string>()) << "arnold:filename value is not a string";
-    EXPECT_EQ(filenameVal.UncheckedGet<std::string>(), "/path/to/test.vdb");
 }

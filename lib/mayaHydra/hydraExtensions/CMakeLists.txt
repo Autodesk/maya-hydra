@@ -108,6 +108,11 @@ if (MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE)
         PRIVATE MAYA_HAS_RENDER_ITEM_OVERRIDE_PRIVATE=1)
 endif()
 
+if (MAYA_HAS_VIEW_MOTION_BLUR_API)
+    target_compile_definitions(${TARGET_NAME}
+        PUBLIC MAYA_HAS_VIEW_MOTION_BLUR_API=1)
+endif()
+
 # PUBLIC: consumers include gpuRenderItemAdapter.h and mhExtGpuBufferBridge.h under it.
 if (USD_HAS_GPU_BUFFER_SHARING)
     target_compile_definitions(${TARGET_NAME}

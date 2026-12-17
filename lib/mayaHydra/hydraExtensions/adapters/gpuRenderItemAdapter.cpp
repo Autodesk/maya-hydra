@@ -200,9 +200,11 @@ void MayaHydraGpuRenderItemAdapter::_ReadVertexStream(
         }
         break;
     case MGeometry::Semantic::kColor:
-        TF_DEBUG_GPU_BUFFER_SHARING(
-            "[%s] %s -> CPU: vertex colors not supported on GPU path yet\n",
-            GetID().GetText(), _ExtStreamName(mvb));
+        if (_extStreams.Share(
+                mvb, MayaHydraAdapterTokens->vertexColor, false, dirty.vertexColors)) {
+            _vertexColors.clear();
+            return;
+        }
         break;
     default:
         TF_DEBUG_GPU_BUFFER_SHARING(
@@ -240,6 +242,7 @@ void MayaHydraGpuRenderItemAdapter::_EndGeometryUpdate(
         withdraw(HdTokens->points, present.positions, dirty.positions);
         withdraw(HdTokens->normals, present.normals, dirty.normals);
         withdraw(MayaHydraAdapterTokens->tangents, present.tangents, dirty.tangents);
+        withdraw(MayaHydraAdapterTokens->vertexColor, present.vertexColors, dirty.vertexColors);
     }
 
     // Streams read on this update are already dirty. A stream VP2 did not supply has nothing
@@ -250,6 +253,8 @@ void MayaHydraGpuRenderItemAdapter::_EndGeometryUpdate(
         dirty.uvs = dirty.uvs || !_extStreams.IsShared(MayaHydraAdapterTokens->st);
         dirty.tangents
             = dirty.tangents || !_extStreams.IsShared(MayaHydraAdapterTokens->tangents);
+        dirty.vertexColors
+            = dirty.vertexColors || !_extStreams.IsShared(MayaHydraAdapterTokens->vertexColor);
         dirty.normals
             = dirty.normals || (useMayaNormals && !_extStreams.IsShared(HdTokens->normals));
         for (const auto& entry : _customStreams) {

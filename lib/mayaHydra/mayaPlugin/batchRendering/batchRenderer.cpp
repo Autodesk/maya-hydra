@@ -256,6 +256,9 @@ bool BatchRenderer::Initialize()
     MayaHydraParams delegateParams = _globals.delegateParams;
     delegateParams.displaySmoothMeshes = true; // This is the default.
 
+    // A batch render has no panel motion blur toggle, so motion blur is always requested.
+    delegateParams.motionBlurRequested = true;
+
     if (_mayaHydraSceneIndex) {
         _mayaHydraSceneIndex->SetParams(delegateParams);
     }
@@ -364,6 +367,10 @@ void BatchRenderer::_ExecuteHydraBatchRenderFrame()
         // MAYA_HYDRA_USE_MESH_ADAPTER environment variable is used only for
         // viewport rendering and has no effect on batch rendering.
         TF_AXIOM(_mayaHydraSceneIndex->useMeshAdapter());
+
+        // Send the camera, light and material dirties deferred since the previous frame (animated or
+        // driven parameters): the batch renderer doesn't call FlushPendingUpdates().
+        _mayaHydraSceneIndex->FlushDeferredAdapterDirties();
 
         // Update shadow collection for lights
         _mayaHydraSceneIndex->UpdateLightsShadowCollection();
