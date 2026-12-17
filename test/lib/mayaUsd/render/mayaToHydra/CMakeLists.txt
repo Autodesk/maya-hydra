@@ -127,6 +127,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testPickingSharedFramePasses.py
     cpp/testNurbsSurfaces.py
     cpp/testGeomSubsetsPicking.py
+    cpp/testTrimMeshForGeomSubset.py
     cpp/testSinglePicking.py
     cpp/testSceneIndexDirtying.py
     cpp/testFvpDirtyNotifier.py
@@ -342,6 +343,8 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py
+    # Mode-independent: it calls TrimMeshForGeomSubset on hand-built data sources, nothing is drawn.
+    cpp/testTrimMeshForGeomSubset.py
 )
 
 # These scripts cannot run in outline mode, so their primary run is forced to

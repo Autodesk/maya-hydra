@@ -228,6 +228,7 @@ PXR_NS::HdContainerDataSourceHandle RepathInstancingDataSources(
 
 #if PXR_VERSION >= 2405
 // Edit the given mesh data source such that its topology matches the given geomSubset.
+FVP_API
 PXR_NS::HdContainerDataSourceHandle
 TrimMeshForGeomSubset(const PXR_NS::HdContainerDataSourceHandle& meshPrimDataSource, const PXR_NS::HdContainerDataSourceHandle& geomSubsetPrimDataSource);
 #endif
