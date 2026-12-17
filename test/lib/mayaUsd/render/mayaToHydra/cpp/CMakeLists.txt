@@ -41,6 +41,7 @@ target_sources(${TARGET_NAME}
         testCustomDagNodeTranslation.cpp
         testArnoldCustomNodes.cpp
         testArnoldCustomAttributesMayaNodes.cpp
+        testAiVolumeAdapter.cpp
         testCameraPrimvars.cpp
         testMeshPrimvars.cpp
         testDirtyLocators.cpp
