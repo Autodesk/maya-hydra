@@ -499,17 +499,26 @@ def SetupMayaQt(context):
             return isBadPath(info.linkname, base)
 
         result = []
+        symlinks = set()
         for finfo in members:
             # If any bad paths for links are found in the tarfile, print an error
             # and don't extract anything from tarfile.
+            # These checks run before anything is extracted, so they cannot follow links
+            # the archive itself creates. Reject '..' in member names, and any member
+            # written at or through a symbolic link created earlier in the archive.
+            parts = [p for p in finfo.name.split('/') if p not in ('', '.')]
+            if '..' in parts or any('/'.join(parts[:i]) in symlinks for i in range(1, len(parts) + 1)):
+                PrintError('Found illegal path {path} in tarfile, blocking tarfile extraction.'.format(path=finfo.name))
+                return []
             if isBadPath(finfo.name, base):
                 PrintError('Found illegal path {path} in tarfile, blocking tarfile extraction.'.format(path=finfo.name))
                 return []
             elif (finfo.issym() or finfo.islnk()) and isBadLink(finfo):
                 PrintError('Found illegal link {link} in tarfile, blocking tarfile extraction.'.format(link=finfo.linkname))
                 return []
-            else:
-                result.append(finfo)
+            if finfo.issym():
+                symlinks.add('/'.join(parts))
+            result.append(finfo)
         return result
     
     def safeZipfileExtract(zip_file, extract_path='.'):
@@ -551,9 +560,13 @@ def SetupMayaQt(context):
                         if ext == '.zip':
                             safeZipfileExtract(qtArchive, qtZipDirFolder)
                         else:
-                            archive = tarfile.open(qtArchive, mode='r')
-                            archive.extractall(qtZipDirFolder, members=safeTarfileExtract(archive.getmembers(), qtZipDirFolder))
-                            archive.close()
+                            with tarfile.open(qtArchive, mode='r') as archive:
+                                if hasattr(tarfile, 'data_filter'):
+                                    # Python 3.12+ and security backports (PEP 706): each member is
+                                    # checked as it is extracted, so links created earlier are followed.
+                                    archive.extractall(qtZipDirFolder, filter='data')
+                                else:
+                                    archive.extractall(qtZipDirFolder, members=safeTarfileExtract(archive.getmembers(), qtZipDirFolder))
                     except zipfile.BadZipfile as error:
                         PrintError(str(error))
                     except tarfile.TarError as error:
