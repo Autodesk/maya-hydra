@@ -103,6 +103,7 @@ public:
         float   specular = 1.0f;
         bool    enableColorTemperature = false;
         float   colorTemperature = 6500.0f;
+        float   radius = 0.0f;
     };
 
     MAYAHYDRALIB_API

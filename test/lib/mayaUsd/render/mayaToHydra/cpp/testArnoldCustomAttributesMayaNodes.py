@@ -13,8 +13,8 @@
 # limitations under the License.
 #
 # Python test for Arnold custom attribute translation on native Maya nodes
-# (mesh, camera, directionalLight, areaLight) via mtoaSIP primvar remapping and
-# maya-hydra light schema mapping.
+# (mesh, camera, directionalLight, pointLight, areaLight, aiAreaLight) via mtoaSIP
+# primvar remapping and maya-hydra light schema mapping.
 #
 import maya.cmds as cmds
 import fixturesUtils
@@ -77,6 +77,16 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.setAttr(self._dirLightShape + ".aiColorTemperature", 3200.0)
         cmds.refresh()
 
+    def _setupPointLight(self):
+        with PluginLoaded('mtoa'):
+            point_shape = cmds.pointLight(name='arnoldAttrPointLight', intensity=1.0)
+            self._pointLightShape = cmds.ls(point_shape, long=True)[0]
+            cmds.setAttr(self._pointLightShape + ".aiRadius", 2.0)
+            cmds.setAttr(self._pointLightShape + ".aiExposure", 15.0)
+            cmds.setAttr(self._pointLightShape + ".aiUseColorTemperature", 1)
+            cmds.setAttr(self._pointLightShape + ".aiColorTemperature", 4000.0)
+        cmds.refresh()
+
     def _setupAreaLight(self):
         with PluginLoaded('mtoa'):
             shape = cmds.shadingNode(
@@ -87,6 +97,19 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.setAttr(self._areaLightShape + ".aiSpread", 0.5)
             cmds.setAttr(self._areaLightShape + ".aiRoundness", 0.25)
         cmds.refresh()
+
+    def _setupAiAreaLight(self, name, translator):
+        """An aiAreaLight of the given shape, translated (1, 2, 3) and scaled (2, 3, 4)."""
+        with PluginLoaded('mtoa'):
+            node = cmds.shadingNode("aiAreaLight", asLight=True, name=name)
+            shape = (cmds.listRelatives(node, shapes=True, fullPath=True)
+                     or cmds.ls(node, long=True))[0]
+            xform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
+            cmds.setAttr(shape + ".aiTranslator", translator, type="string")
+            cmds.setAttr(xform + ".translate", 1.0, 2.0, 3.0)
+            cmds.setAttr(xform + ".scale", 2.0, 3.0, 4.0)
+        cmds.refresh()
+        return shape
 
     @unittest.skipIf(platform.system() == "Darwin" and mayaUtils.mayaMajorVersion() > 2027,
                      "Hangs until timeout on macOS on Maya > 2027.")
@@ -114,6 +137,14 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
                 self._dirLightShape,
                 f="ArnoldCustomAttributesMayaNodes.directionalLightAttributes")
 
+    def test_pointLightAttributes(self):
+        self._setArnoldRenderer()
+        self._setupPointLight()
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(
+                self._pointLightShape,
+                f="ArnoldCustomAttributesMayaNodes.pointLightAttributes")
+
     def test_areaLightArnoldPrimvars(self):
         self._setArnoldRenderer()
         self._setupAreaLight()
@@ -121,6 +152,20 @@ class TestArnoldCustomAttributesMayaNodes(mtohUtils.MayaHydraBaseTestCase):
             cmds.mayaHydraCppTest(
                 self._areaLightShape,
                 f="ArnoldCustomAttributesMayaNodes.areaLightArnoldPrimvars")
+
+    def test_aiAreaLightCylinder(self):
+        self._setArnoldRenderer()
+        shape = self._setupAiAreaLight("arnoldAttrCylinderLight", "cylinder")
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(
+                shape, f="ArnoldCustomAttributesMayaNodes.aiAreaLightCylinder")
+
+    def test_aiAreaLightDisk(self):
+        self._setArnoldRenderer()
+        shape = self._setupAiAreaLight("arnoldAttrDiskLight", "disk")
+        with PluginLoaded('mayaHydraCppTests'):
+            cmds.mayaHydraCppTest(
+                shape, f="ArnoldCustomAttributesMayaNodes.aiAreaLightDisk")
 
 
 if __name__ == '__main__':
