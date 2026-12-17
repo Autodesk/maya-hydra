@@ -30,7 +30,10 @@
 // when there is an aiStandardVolume) and the resolved file path are kept from the
 // main thread, when the prim is populated and from the Maya callbacks, which also
 // dirty what changed. The material reads the shader's parameters when Hydra pulls
-// it, under the DG access lock, like the other adapters' data.
+// it, under the DG access lock, like the other adapters' data. Parameter changes
+// are picked up from node-dirty, so slider drags and keyed or driven parameters
+// update the viewport, and their dirty is deferred until Maya has stored the value
+// (see MayaHydraSceneIndex::DeferDirtyScope).
 //
 
 #include <mayaHydraLib/adapters/adapterDebugCodes.h>
@@ -56,6 +59,7 @@
 
 #include <maya/MEventMessage.h>
 #include <maya/MFileObject.h>
+#include <maya/MFnAttribute.h>
 #include <maya/MFnDependencyNode.h>
 #include <maya/MFnEnumAttribute.h>
 #include <maya/MNodeMessage.h>
@@ -120,6 +124,18 @@ const std::pair<const char*, const char*> _enumParams[] = {
     { "emissionMode", "emission_mode" },
     { "emissionScaling", "emission_scaling" },
 };
+
+// Whether \p attrName is an aiStandardVolume attribute the material translates.
+bool _IsTranslatedParam(const MString& attrName)
+{
+    const auto contains = [&attrName](const auto& params) {
+        return std::any_of(std::begin(params), std::end(params), [&attrName](const auto& param) {
+            return attrName == param.first;
+        });
+    };
+    return contains(_floatParams) || contains(_colorParams) || contains(_stringParams)
+        || contains(_enumParams);
+}
 
 // Replaces the first run of '#' in \p path with \p frame, zero-padded to the run length.
 std::string _SubstituteFrame(const std::string& path, int frame)
@@ -704,14 +720,6 @@ private:
         _DirtyMaterial();
     }
 
-    void _UpdateMaterial()
-    {
-        if (!_CanNotify()) {
-            return;
-        }
-        _DirtyMaterial();
-    }
-
     // Flash rebuilds a volume's shading only when the volume is re-unpacked, which a field
     // binding dirty triggers.
     void _DirtyMaterial()
@@ -728,6 +736,15 @@ private:
         GetMayaHydraSceneIndex()->DirtyPrims(entries);
     }
 
+    // Sends the material dirty _ShaderPlugDirty deferred. Returns false when none was deferred.
+    bool _FlushDeferredMaterialDirty()
+    {
+        auto*      sceneIndex = GetMayaHydraSceneIndex();
+        const bool materialFlushed = sceneIndex->FlushDeferredDirty(_materialPrimPath);
+        const bool volumeFlushed = sceneIndex->FlushDeferredDirty(GetID());
+        return materialFlushed || volumeFlushed;
+    }
+
     // Replaces the shader and shading group callbacks with ones on the current nodes.
     void _AddShaderCallbacks()
     {
@@ -736,6 +753,11 @@ private:
         if (!_shader.isNull()) {
             _shaderCallbacks.push_back(MNodeMessage::addAttributeChangedCallback(
                 _shader, _ShaderAttributeChanged, this, &status));
+            if (!status) {
+                _shaderCallbacks.pop_back();
+            }
+            _shaderCallbacks.push_back(
+                MNodeMessage::addNodeDirtyPlugCallback(_shader, _ShaderPlugDirty, this, &status));
             if (!status) {
                 _shaderCallbacks.pop_back();
             }
@@ -794,11 +816,38 @@ private:
         MPlug&                         otherPlug,
         void*                          clientData)
     {
-        TF_UNUSED(plug);
         TF_UNUSED(otherPlug);
-        if (msg & MNodeMessage::kAttributeSet) {
-            reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData)->_UpdateMaterial();
+        auto* adapter = reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData);
+        if (!(msg & MNodeMessage::kAttributeSet) || !adapter->_CanNotify()) {
+            return;
         }
+        // _ShaderPlugDirty deferred the dirty, and this message comes once the value is stored:
+        // send that dirty and nothing more, or Flash would re-unpack the volume twice. With
+        // nothing deferred, dirty here: an attribute-changed message nested in this set may have
+        // sent it before this value was stored (see MayaHydraSceneIndex::FlushDeferredDirty).
+        if (!adapter->_FlushDeferredMaterialDirty()
+            && _IsTranslatedParam(MFnAttribute(MayaHydra::GetTopPlug(plug).attribute()).name())) {
+            adapter->_DirtyMaterial();
+        }
+    }
+
+    // An Attribute Editor slider drag sends node-dirty at every step but attribute-changed only
+    // when the mouse is released, and keyed or driven parameters send only node-dirty. Maya sends
+    // it before it stores the new value, so the dirty is deferred (HYDRA-2778, see
+    // MayaHydraSceneIndex::DeferDirtyScope) until _ShaderAttributeChanged or the next draw.
+    static void _ShaderPlugDirty(MObject& node, MPlug& plug, void* clientData)
+    {
+        TF_UNUSED(node);
+        auto* adapter = reinterpret_cast<MayaHydraAiVolumeAdapter*>(clientData);
+        if (!adapter->_CanNotify()) {
+            return;
+        }
+        // Dirty propagation also reaches the shader's outputs, which the material does not read.
+        if (!_IsTranslatedParam(MFnAttribute(MayaHydra::GetTopPlug(plug).attribute()).name())) {
+            return;
+        }
+        const MayaHydraSceneIndex::DeferDirtyScope deferScope(*adapter->GetMayaHydraSceneIndex());
+        adapter->_DirtyMaterial();
     }
 
     static void _ShadingEngineAttributeChanged(

@@ -76,10 +76,11 @@ class TestAiVolumeAdapter(mtohUtils.MayaHydraBaseTestCase):
 
     # What: an aiStandardVolume in the shading group's volumeShader becomes the volume's material,
     #       follows parameter edits, and goes away when the shader is removed.
-    # How: assign an aiStandardVolume, change its density, then disconnect it from the shading
-    #      group.
-    # Expect: the material carries the density after each edit, and no volume material remains
-    #         once the shader is removed.
+    # How: assign an aiStandardVolume, change its density with setAttr, then drive it from a
+    #      multiplyDivide and change that (node-dirty only, as during a slider drag), then
+    #      disconnect the shader from the shading group.
+    # Expect: the material carries the density after each edit, each edit dirties the material
+    #         once, and no volume material remains once the shader is removed.
     def test_standardVolumeMaterial(self):
         shape = self._createVolume()
         self._setSequence(shape, 'density', 1)
@@ -99,6 +100,21 @@ class TestAiVolumeAdapter(mtohUtils.MayaHydraBaseTestCase):
             cmds.setAttr(shader + '.density', 2.0)
             cmds.refresh()
             cmds.mayaHydraCppTest(shape, '2.0', f='AiVolumeAdapter.standardVolumeMaterial')
+
+            # A setAttr sends node-dirty, then attribute-changed: the material is dirtied once.
+            cmds.mayaHydraCppTest(
+                shape, shader + '.density', '1.5', f='AiVolumeAdapter.materialDirtiedOnce')
+            cmds.mayaHydraCppTest(shape, '1.5', f='AiVolumeAdapter.standardVolumeMaterial')
+
+            # A driven density gets node-dirty only, like an Attribute Editor slider drag.
+            driver = cmds.createNode('multiplyDivide', name='densityDriver')
+            cmds.connectAttr(driver + '.outputX', shader + '.density')
+            cmds.refresh()
+            # Maya sends node-dirty only to a clean plug: evaluate it first.
+            cmds.getAttr(shader + '.density')
+            cmds.mayaHydraCppTest(
+                shape, driver + '.input1X', '3.0', f='AiVolumeAdapter.materialDirtiedOnce')
+            cmds.mayaHydraCppTest(shape, '3.0', f='AiVolumeAdapter.standardVolumeMaterial')
 
             cmds.disconnectAttr(shader + '.outColor', shadingGroup + '.volumeShader')
             cmds.refresh()

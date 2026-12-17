@@ -33,6 +33,8 @@
 #include <pxr/imaging/hd/volumeFieldBindingSchema.h>
 #include <pxr/imaging/hd/volumeFieldSchema.h>
 
+#include <maya/MGlobal.h>
+
 #include <gtest/gtest.h>
 
 #include <set>
@@ -216,6 +218,40 @@ TEST(AiVolumeAdapter, standardVolumeMaterial)
         << "scatter_color is not a GfVec3f: " << scatterColor;
     EXPECT_TRUE(GfIsClose(scatterColor.UncheckedGet<GfVec3f>(), GfVec3f(0.2f, 0.4f, 0.6f), 1e-5))
         << scatterColor.UncheckedGet<GfVec3f>();
+}
+
+// What: one value change dirties the volume material once, whether Maya sends node-dirty and
+//       attribute-changed for it (setAttr on the shader) or node-dirty only (a driven parameter,
+//       which is also what an Attribute Editor slider drag sends until the mouse is released).
+// How:  the Python driver assigns an aiStandardVolume. Arguments: shape path, plug to set, value.
+//       Sets the plug, refreshes, and counts the material dirties of the volume material.
+// Expect: exactly one material dirty.
+TEST(AiVolumeAdapter, materialDirtiedOnce)
+{
+    auto [argc, argv] = getTestingArgs();
+    ASSERT_GE(argc, 3);
+    const std::string shapeName = GetShapeNameFromFullPath(argv[0]);
+
+    const auto [sceneIndex, volumePath] = FindVolumePrim(shapeName);
+    ASSERT_TRUE(sceneIndex) << "volume prim for '" << shapeName << "' not found"
+                            << DescribeShapePrims(shapeName);
+    const SdfPath materialPath = volumePath.AppendChild(kVolumeMaterialName);
+
+    SceneIndexNotificationsAccumulator notifsAccumulator(sceneIndex);
+    const size_t startIndex = notifsAccumulator.GetDirtiedPrimEntries().size();
+
+    const std::string cmd = std::string("setAttr ") + argv[1] + " " + argv[2] + "; refresh;";
+    ASSERT_EQ(MGlobal::executeCommand(cmd.c_str()), MStatus::kSuccess) << cmd;
+
+    const auto& entries = notifsAccumulator.GetDirtiedPrimEntries();
+    size_t      materialDirties = 0;
+    for (size_t i = startIndex; i < entries.size(); ++i) {
+        if (entries[i].primPath == materialPath
+            && entries[i].dirtyLocators.Intersects(HdMaterialSchema::GetDefaultLocator())) {
+            ++materialDirties;
+        }
+    }
+    EXPECT_EQ(materialDirties, 1u) << DescribeDirtyPrimEntriesSince(notifsAccumulator, startIndex);
 }
 
 // What: a volume without an aiStandardVolume has no volume material.
