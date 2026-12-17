@@ -131,6 +131,11 @@ std::string _MayaRendererDisplayName(const TfToken& rendererId)
     if (rendererId == MayaHydraRendererTokens->HdFlashRendererPlugin) {
         return "Viewport";
     }
+    // OpenUSD 0.24.11 returns Storm's plugInfo display name "GL"; later
+    // versions return "Storm".
+    if (rendererId == MayaHydraRendererTokens->HdStormRendererPlugin) {
+        return "Storm";
+    }
     return UsdImagingGLEngine::GetRendererDisplayName(rendererId);
 }
 
