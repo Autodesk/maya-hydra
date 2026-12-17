@@ -286,7 +286,8 @@ HdSceneIndexObserver::AddedPrimEntries PassFilteringSceneIndex::_UpdateMaterialE
         auto displayStyle = HdLegacyDisplayStyleSchema::GetFromParent(prim.dataSource);
         if (displayStyle.IsDefined() && displayStyle.GetReprSelector()) {
             auto reprSelector = displayStyle.GetReprSelector()->GetTypedValue(0);
-            if (reprSelector[0] == HdReprTokens->wire || reprSelector[0] == HdReprTokens->refinedWire) {
+            if (!reprSelector.empty()
+                && (reprSelector[0] == HdReprTokens->wire || reprSelector[0] == HdReprTokens->refinedWire)) {
                 requireDisplacement = true;
             }
         }

@@ -27,14 +27,20 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 
+// Returns an empty path if the instance or its instancer do not identify a prototype.
 SdfPath _GetNativeInstancePrototypePath(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath& nativeInstancePrimPath) {
     HdSceneIndexPrim nativeInstancePrim = sceneIndex->GetPrim(nativeInstancePrimPath);
     HdInstanceSchema instanceSchema = HdInstanceSchema::GetFromParent(nativeInstancePrim.dataSource);
-    auto instancerPath = instanceSchema.GetInstancer()->GetTypedValue(0);
+    auto instancerPath = Fvp::GetTypedValueOrDefault(instanceSchema.GetInstancer());
+    auto prototypeIndexDataSource = instanceSchema.GetPrototypeIndex();
+    if (instancerPath.IsEmpty() || !prototypeIndexDataSource) {
+        return {};
+    }
     HdSceneIndexPrim instancerPrim = sceneIndex->GetPrim(instancerPath);
     HdInstancerTopologySchema instancerTopologySchema = HdInstancerTopologySchema::GetFromParent(instancerPrim.dataSource);
-    auto prototypePath = instancerTopologySchema.GetPrototypes()->GetTypedValue(0)[instanceSchema.GetPrototypeIndex()->GetTypedValue(0)];
-    return prototypePath;
+    auto prototypePaths = Fvp::GetTypedValueOrDefault(instancerTopologySchema.GetPrototypes());
+    auto prototypePath = Fvp::GetElementOrNull(prototypePaths, prototypeIndexDataSource->GetTypedValue(0));
+    return prototypePath ? *prototypePath : SdfPath();
 }
 
 }
@@ -101,6 +107,9 @@ SdfPathVector NiInstanceWhSi::GetHighlightChildPrimPaths(const SdfPath &selectio
 {
     SelectionKey selectionKey = SelectionKeyFromPath(selectionPath);
     SdfPath prototypePath = _GetNativeInstancePrototypePath(GetInputSceneIndex(), selectionKey.first);
+    if (prototypePath.IsEmpty()) {
+        return {};
+    }
 
     SdfPathVector childPaths;
     auto originalPath = fullPrimPath.ReplacePrefix(selectionPath, _selectionPathsToPrototypePrefixes.at(selectionPath));
@@ -256,16 +265,14 @@ void NiInstanceWhSi::_CreateSelectionHighlight(const SdfPath& instancePath)
         return;
     }
 
+    SdfPath prototypePath = _GetNativeInstancePrototypePath(GetInputSceneIndex(), instancePath);
+    if (prototypePath.IsEmpty()) {
+        return;
+    }
+
     // Setup data structures
     SelectionKey selectionKey { instancePath, "" };
     SdfPath selectionPath = RegisterSelection(selectionKey);
-
-    HdSceneIndexPrim instancePrim = GetInputSceneIndex()->GetPrim(instancePath);
-    HdInstanceSchema instance = HdInstanceSchema::GetFromParent(instancePrim.dataSource);
-    auto instancerPath = instance.GetInstancer()->GetTypedValue(0);
-    HdSceneIndexPrim instancerPrim = GetInputSceneIndex()->GetPrim(instancerPath);
-    HdInstancerTopologySchema instancerTopology = HdInstancerTopologySchema::GetFromParent(instancerPrim.dataSource);
-    auto prototypePath = instancerTopology.GetPrototypes()->GetTypedValue(0)[instance.GetPrototypeIndex()->GetTypedValue(0)];
     _prototypePathsToSelectionPaths[prototypePath].emplace(selectionPath);
     _selectionPathsToPrototypePrefixes.emplace(selectionPath, prototypePath.GetParentPath());
 

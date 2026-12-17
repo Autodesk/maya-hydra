@@ -99,7 +99,7 @@ SdfPathVector _GetInstancingRelatedPaths(const HdSceneIndexPrim& prim, Fvp::Inst
 
     if ((direction & Fvp::InstancingPathsCollectionDirection::Prototypes)
         && instancerTopology.IsDefined()) {
-        auto protoPaths = instancerTopology.GetPrototypes()->GetTypedValue(0);
+        auto protoPaths = Fvp::GetTypedValueOrDefault(instancerTopology.GetPrototypes());
         for (const auto& protoPath : protoPaths) {
             instancingRelatedPaths.push_back(protoPath);
         }
@@ -107,7 +107,7 @@ SdfPathVector _GetInstancingRelatedPaths(const HdSceneIndexPrim& prim, Fvp::Inst
 
     if ((direction & Fvp::InstancingPathsCollectionDirection::InstancedBy)
         && instancedBy.IsDefined()) {
-        auto instancerPaths = instancedBy.GetPaths()->GetTypedValue(0);
+        auto instancerPaths = Fvp::GetTypedValueOrDefault(instancedBy.GetPaths());
         for (const auto& instancerPath : instancerPaths) {
             instancingRelatedPaths.push_back(instancerPath);
         }
@@ -137,10 +137,11 @@ bool _IsPrototypeSubPrim(const HdSceneIndexPrim& prim, const SdfPath& primPath)
     if (!instancedBy.IsDefined()) {
         return false;
     }
-    if (!instancedBy.GetPrototypeRoots()) {
+    auto protoRootPathsDataSource = instancedBy.GetPrototypeRoots();
+    if (!protoRootPathsDataSource) {
         return false;
     }
-    auto protoRootPaths = instancedBy.GetPrototypeRoots()->GetTypedValue(0);
+    auto protoRootPaths = protoRootPathsDataSource->GetTypedValue(0);
     for (const auto& protoRootPath : protoRootPaths) {
         if (protoRootPath == primPath) {
             return false;
@@ -577,10 +578,10 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
     #else
         HdGeomSubsetSchema geomSubsetSchema = HdGeomSubsetSchema(geomSubsetPrimDataSource);
     #endif
-    if (!geomSubsetSchema.IsDefined() || geomSubsetSchema.GetType()->GetTypedValue(0) != HdGeomSubsetSchemaTokens->typeFaceSet) {
+    if (!geomSubsetSchema.IsDefined() || GetTypedValueOrDefault(geomSubsetSchema.GetType()) != HdGeomSubsetSchemaTokens->typeFaceSet) {
         return meshPrimDataSource;
     }
-    VtArray<int> faceIndices = geomSubsetSchema.GetIndices()->GetTypedValue(0);
+    VtArray<int> faceIndices = GetTypedValueOrDefault(geomSubsetSchema.GetIndices());
     for (const auto& faceIndex : faceIndices) {
         faceIndicesToKeep.insert(faceIndex);
     }
@@ -588,10 +589,18 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
         return meshPrimDataSource;
     }
 
+    // Empty arrays as fallbacks would trim the mesh to an empty topology, so
+    // leave the mesh as is instead.
+    auto faceVertexCountsDataSource = meshTopologySchema.GetFaceVertexCounts();
+    auto faceVertexIndicesDataSource = meshTopologySchema.GetFaceVertexIndices();
+    if (!faceVertexCountsDataSource || !faceVertexIndicesDataSource) {
+        return meshPrimDataSource;
+    }
+
     // Edit the mesh topology
     HdContainerDataSourceEditor dataSourceEditor = HdContainerDataSourceEditor(meshPrimDataSource);
-    VtArray<int> originalFaceVertexCounts = meshTopologySchema.GetFaceVertexCounts()->GetTypedValue(0);
-    VtArray<int> originalFaceVertexIndices = meshTopologySchema.GetFaceVertexIndices()->GetTypedValue(0);
+    VtArray<int> originalFaceVertexCounts = faceVertexCountsDataSource->GetTypedValue(0);
+    VtArray<int> originalFaceVertexIndices = faceVertexIndicesDataSource->GetTypedValue(0);
     VtArray<int> trimmedFaceVertexCounts;
     VtArray<int> trimmedFaceVertexIndices;
     int maxVertexIndex = 0;
@@ -912,7 +921,7 @@ BaseWhSi::CollectInstancingPaths(const PXR_NS::SdfPath& primPath, InstancingPath
     // of the children traversal later down this method.
     if (_IsPrototypeSubPrim(prim, primPath)) {
         HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
-        auto protoRootPaths = instancedBy.GetPrototypeRoots()->GetTypedValue(0);
+        auto protoRootPaths = GetTypedValueOrDefault(instancedBy.GetPrototypeRoots());
         for (const auto& protoRootPath : protoRootPaths) {
             CollectInstancingPaths(protoRootPath, direction, outInstancerPaths, outPrototypePaths);
         }
@@ -1026,7 +1035,7 @@ BaseWhSi::SetWireframeRepr(const HdContainerDataSourceHandle& dataSource, const 
         if (HdTokenArrayDataSourceHandle ds =
                 styleSchema.GetReprSelector()) {
             VtArray<TfToken> ar = ds->GetTypedValue(0.0f);
-            TfToken refinedToken = ar[0];
+            TfToken refinedToken = ar.empty() ? TfToken() : ar[0];
             if (HdReprTokens->refined == refinedToken
                 || HdReprTokens->refinedWireOnSurf == refinedToken) {
                 //Is in refined display style, apply the refinedWire reprselector

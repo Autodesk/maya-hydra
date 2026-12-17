@@ -21,6 +21,7 @@
 
 #include "flowViewport/debugCodes.h"
 #include "flowViewport/fvpPrimUtils.h"
+#include "flowViewport/fvpUtils.h"
 
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
@@ -86,7 +87,7 @@ std::size_t getNbInstances(CONST_SCHEMA HdInstancerTopologySchema& instancerTopo
     std::size_t nbInstances{0};
     auto instanceIndices = instancerTopologySchema.GetInstanceIndices();
     for (std::size_t i = 0; i < instanceIndices.GetNumElements(); ++i) {
-        const auto& protoInstances = instanceIndices.GetElement(i)->GetTypedValue(0);
+        const auto protoInstances = Fvp::GetTypedValueOrDefault(instanceIndices.GetElement(i));
         nbInstances += protoInstances.size();
     }
     return nbInstances;
@@ -99,9 +100,8 @@ Dependencies instancedPrim(
 {
     auto prim = si.GetInputSceneIndex()->GetPrim(primPath);
     auto instanceSchema = HdInstanceSchema::GetFromParent(prim.dataSource);
-    return (instanceSchema.IsDefined() ? Dependencies{{
-                instanceSchema.GetInstancer()->GetTypedValue(0)}} :
-        Dependencies());
+    auto instancerPath = Fvp::GetTypedValueOrDefault(instanceSchema.GetInstancer());
+    return (instancerPath.IsEmpty() ? Dependencies() : Dependencies{{instancerPath}});
 }
 
 bool isGeomSubset(const HdSceneIndexPrim& prim) {
@@ -639,8 +639,9 @@ IsolateSelectSceneIndex::_CollectInstancers(
         for (const auto& primSelection : primSelections) {
             auto prim = GetInputSceneIndex()->GetPrim(primSelection.primPath);
             auto instanceSchema = HdInstanceSchema::GetFromParent(prim.dataSource);
-            if (instanceSchema.IsDefined()) {
-                instancers.emplace_back(instanceSchema.GetInstancer()->GetTypedValue(0));
+            auto instancerPath = GetTypedValueOrDefault(instanceSchema.GetInstancer());
+            if (!instancerPath.IsEmpty()) {
+                instancers.emplace_back(instancerPath);
             }
         }
     }
