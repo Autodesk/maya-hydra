@@ -1,0 +1,77 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:41184f13-7fd7-4f29-bfce-6615a58dbd4c",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-11-26T20:00:47Z",
+    "authors": [
+      {
+        "name": "Autodesk"
+      }
+    ],
+    "tools": [
+      {
+        "vendor": "Autodesk",
+        "name": "Autodesk SBOM Generator",
+        "version": "1.0"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "Autodesk:Maya Hydra:0.9.0",
+      "supplier": {
+        "name": "Autodesk, Inc."
+      },
+      "name": "Maya Hydra",
+      "version": "0.9.0"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "direct-0-hydra-viewport-toolbox",
+      "name": "hydra-viewport-toolbox",
+      "version": "0.26.08.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:github/Autodesk/hydra-viewport-toolbox@0.26.08.0",
+      "description": "Git submodule at lib/hydra-viewport-toolbox, consumed via find_package(hvt)",
+      "supplier": {
+        "name": "Autodesk, Inc."
+      }
+    },
+    {
+      "type": "library",
+      "bom-ref": "direct-1-OpenUSD",
+      "name": "OpenUSD",
+      "version": "26.05",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "purl": "pkg:github/PixarAnimationStudios/OpenUSD@v26.05",
+      "description": "Maya 2028 build uses USD 0.26.5 (build.py kUsd_0_26_5 in ecg-maya-hydra), i.e. OpenUSD v26.05; Autodesk MayaUsd-Public fork; found via find_package(USD)",
+      "supplier": {
+        "name": "Pixar"
+      }
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "Autodesk:Maya Hydra:0.9.0",
+      "dependsOn": [
+        "direct-0-hydra-viewport-toolbox",
+        "direct-1-OpenUSD"
+      ]
+    }
+  ]
+}
