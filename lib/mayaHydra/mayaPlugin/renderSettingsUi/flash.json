@@ -61,11 +61,7 @@
       "settings": [
         {"key": "hdFlash:motionBlurSamples", "label": "Motion blur samples"},
         {"key": "hdFlash:motionBlurIntensity", "label": "Motion blur intensity"},
-        {"key": "hdFlash:motionBlurMaxRadius", "label": "Motion blur max radius"},
-        {"key": "hdFlash:motionBlurMaxDilateTiles", "label": "Motion blur max dilate tiles"},
-        {"key": "hdFlash:motionBlurCenterBias", "label": "Motion blur center bias"},
-        {"key": "hdFlash:motionBlurDepthGateStill", "label": "Depth gate, still (px)"},
-        {"key": "hdFlash:motionBlurDepthGateMove", "label": "Depth gate, moving (px)"}
+        {"key": "hdFlash:motionBlurMaxRadius", "label": "Motion blur max radius"}
       ]
     },
     {
@@ -147,5 +143,7 @@
     }
   ],
   "other": {"id": "other", "label": "Other", "collapsed": true},
-  "hidden": ["hdFlash:useAreaLightGuides", "hdFlash:dlssPreset", "hdFlash:shadowMaxTilesPerFrame"]
+  "hidden": ["hdFlash:useAreaLightGuides", "hdFlash:dlssPreset", "hdFlash:shadowMaxTilesPerFrame",
+             "hdFlash:motionBlurMaxDilateTiles", "hdFlash:motionBlurCenterBias",
+             "hdFlash:motionBlurDepthGateStill", "hdFlash:motionBlurDepthGateMove"]
 }
