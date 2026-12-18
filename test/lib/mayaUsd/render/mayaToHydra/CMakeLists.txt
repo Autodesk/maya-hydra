@@ -192,6 +192,13 @@ if(MAYA_APP_VERSION VERSION_GREATER 2026)
     )
 endif()
 
+# Fvp::TrimMeshForGeomSubset and its C++ tests are only compiled for OpenUSD 24.05+.
+if(USD_VERSION VERSION_GREATER_EQUAL "0.24.05")
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        cpp/testTrimMeshForGeomSubset.py
+    )
+endif()
+
 # Camera exposure needs the cameraShape.exposure attribute (Maya versions > 2027) and
 # HdCameraSchema::linearExposureScale (OpenUSD 25.05+).
 if(MAYA_APP_VERSION VERSION_GREATER 2027 AND USD_VERSION VERSION_GREATER_EQUAL "0.25.05")
@@ -342,6 +349,8 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py
+    # Mode-independent: it calls TrimMeshForGeomSubset on hand-built data sources, nothing is drawn.
+    cpp/testTrimMeshForGeomSubset.py
 )
 
 # These scripts cannot run in outline mode, so their primary run is forced to

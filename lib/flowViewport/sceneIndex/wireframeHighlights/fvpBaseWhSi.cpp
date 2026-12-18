@@ -50,6 +50,7 @@
 #endif
 #include <pxr/usdImaging/usdImaging/usdPrimInfoSchema.h>
 
+#include <algorithm>
 #include <unordered_set>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -87,6 +88,11 @@ const HdDataSourceLocator normalsValueLocator = HdDataSourceLocator(
     HdPrimvarsSchemaTokens->primvars,
     HdPrimvarsSchemaTokens->normals,
     HdPrimvarSchemaTokens->primvarValue);
+
+const HdDataSourceLocator normalsInterpolationLocator = HdDataSourceLocator(
+    HdPrimvarsSchemaTokens->primvars,
+    HdPrimvarsSchemaTokens->normals,
+    HdPrimvarSchemaTokens->interpolation);
 
 // Returns all paths related to instancing for this prim; this is analogous to getting the edges
 // connected to the given vertex (in this case a prim) of an instancing graph.
@@ -571,7 +577,7 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
     }
 
     // Collect faces to keep based on the GeomSubset
-    std::unordered_set<int> faceIndicesToKeep;
+    std::unordered_set<size_t> faceIndicesToKeep;
     #if HD_API_VERSION >= 71 // USD 24.08+
         HdGeomSubsetSchema geomSubsetSchema = HdGeomSubsetSchema::GetFromParent(geomSubsetPrimDataSource);
     #else
@@ -582,11 +588,15 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
     }
     VtArray<int> faceIndices = geomSubsetSchema.GetIndices()->GetTypedValue(0);
     for (const auto& faceIndex : faceIndices) {
-        faceIndicesToKeep.insert(faceIndex);
+        if (faceIndex >= 0) {
+            faceIndicesToKeep.insert(static_cast<size_t>(faceIndex));
+        }
     }
     if (faceIndicesToKeep.empty()) {
         return meshPrimDataSource;
     }
+    VtArray<GfVec3f> points = pointsValueDataSource->GetTypedValue(0);
+    const size_t numPoints = points.size();
 
     // Edit the mesh topology
     HdContainerDataSourceEditor dataSourceEditor = HdContainerDataSourceEditor(meshPrimDataSource);
@@ -609,10 +619,11 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
             trimmedFaceVertexCounts.push_back(currFaceCount);
             for (int faceIndicesOffset = 0; faceIndicesOffset < currFaceCount; faceIndicesOffset++) {
                 int vertexIndex = originalFaceVertexIndices[iFaceIndices + faceIndicesOffset];
-                trimmedFaceVertexIndices.push_back(vertexIndex);
-                if (vertexIndex > maxVertexIndex) {
-                    maxVertexIndex = vertexIndex;
+                if (vertexIndex < 0 || static_cast<size_t>(vertexIndex) >= numPoints) {
+                    return meshPrimDataSource;
                 }
+                trimmedFaceVertexIndices.push_back(vertexIndex);
+                maxVertexIndex = std::max(maxVertexIndex, vertexIndex);
             }
         }
 
@@ -627,14 +638,21 @@ TrimMeshForGeomSubset(const HdContainerDataSourceHandle& meshPrimDataSource, con
 
     // We reduce the points and normals primvars so that they have only the exact number of elements required by the trimmed topology;
     // this avoids a warning from USD.
-    VtArray<GfVec3f> points = pointsValueDataSource->GetTypedValue(0);
-    points.resize(maxVertexIndex + 1);
+    const size_t trimmedSize = static_cast<size_t>(maxVertexIndex) + 1;
+    points.resize(trimmedSize);
     dataSourceEditor.Set(pointsValueLocator, HdRetainedTypedSampledDataSource<VtArray<GfVec3f>>::New(points));
 
     auto normalsValueDataSource = HdTypedSampledDataSource<VtArray<GfVec3f>>::Cast(HdContainerDataSource::Get(meshPrimDataSource, normalsValueLocator));
-    if (normalsValueDataSource) {
+    auto normalsInterpolationDataSource = HdTypedSampledDataSource<TfToken>::Cast(HdContainerDataSource::Get(meshPrimDataSource, normalsInterpolationLocator));
+    const TfToken normalsInterpolation = normalsInterpolationDataSource ? normalsInterpolationDataSource->GetTypedValue(0) : TfToken();
+    // Normals have one value per point only with vertex or varying interpolation. With faceVarying,
+    // uniform or constant interpolation the trimmed point count is meaningless for them, so they are
+    // left as is. Indexed normals live under indexedPrimvarValue and are not read here. Only ever
+    // shrink: growing would pad the array with zero normals.
+    if (normalsValueDataSource
+        && (normalsInterpolation == HdPrimvarSchemaTokens->vertex || normalsInterpolation == HdPrimvarSchemaTokens->varying)) {
         auto normals = normalsValueDataSource->GetTypedValue(0);
-        normals.resize(maxVertexIndex + 1);
+        normals.resize(std::min(normals.size(), trimmedSize));
         dataSourceEditor.Set(normalsValueLocator, HdRetainedTypedSampledDataSource<VtArray<GfVec3f>>::New(normals));
     }
 
