@@ -127,7 +127,6 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testPickingSharedFramePasses.py
     cpp/testNurbsSurfaces.py
     cpp/testGeomSubsetsPicking.py
-    cpp/testTrimMeshForGeomSubset.py
     cpp/testSinglePicking.py
     cpp/testSceneIndexDirtying.py
     cpp/testFvpDirtyNotifier.py
@@ -190,6 +189,13 @@ if(MAYA_APP_VERSION VERSION_GREATER 2026)
         cpp/testAiVolumeAdapter.py|depOnPlugins:mtoa|disabledOn:HdFlash:HYDRA-2809
         # HYDRA-2809: CI does not build Flash with OpenVDB yet, and the test has no baselines.
         testAiVolumeRender.py|depOnPlugins:mtoa|disabled:HYDRA-2809
+    )
+endif()
+
+# Fvp::TrimMeshForGeomSubset and its C++ tests are only compiled for OpenUSD 24.05+.
+if(USD_VERSION VERSION_GREATER_EQUAL "0.24.05")
+    list(APPEND INTERACTIVE_TEST_SCRIPT_FILES
+        cpp/testTrimMeshForGeomSubset.py
     )
 endif()
 

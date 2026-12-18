@@ -109,7 +109,7 @@ TEST(TrimMeshForGeomSubset, ValidSubsetTrims)
     ASSERT_NE(result, mesh);
     EXPECT_EQ(GetValue<VtIntArray>(result, kFaceVertexCountsLocator), VtIntArray({ 4 }));
     EXPECT_EQ(GetValue<VtIntArray>(result, kFaceVertexIndicesLocator), VtIntArray({ 0, 1, 4, 3 }));
-    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kPointsValueLocator).size(), 5u);
+    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kPointsValueLocator), MakeVec3fArray(5));
 }
 
 TEST(TrimMeshForGeomSubset, VertexIndexIntMaxRejected)
@@ -138,7 +138,7 @@ TEST(TrimMeshForGeomSubset, FaceVaryingNormalsNotResized)
     const auto mesh = MakeMesh(kCounts, kIndices, 6, 8, HdPrimvarSchemaTokens->faceVarying);
     const auto result = Fvp::TrimMeshForGeomSubset(mesh, MakeFaceSet({ 0 }));
     ASSERT_NE(result, mesh);
-    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator).size(), 8u);
+    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator), MakeVec3fArray(8));
 }
 
 TEST(TrimMeshForGeomSubset, VertexNormalsTrimmed)
@@ -146,7 +146,7 @@ TEST(TrimMeshForGeomSubset, VertexNormalsTrimmed)
     const auto mesh = MakeMesh(kCounts, kIndices, 6, 6, HdPrimvarSchemaTokens->vertex);
     const auto result = Fvp::TrimMeshForGeomSubset(mesh, MakeFaceSet({ 0 }));
     ASSERT_NE(result, mesh);
-    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator).size(), 5u);
+    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator), MakeVec3fArray(5));
 }
 
 TEST(TrimMeshForGeomSubset, NormalsShorterThanPointsNotGrown)
@@ -154,7 +154,7 @@ TEST(TrimMeshForGeomSubset, NormalsShorterThanPointsNotGrown)
     const auto mesh = MakeMesh(kCounts, kIndices, 6, 3, HdPrimvarSchemaTokens->vertex);
     const auto result = Fvp::TrimMeshForGeomSubset(mesh, MakeFaceSet({ 0 }));
     ASSERT_NE(result, mesh);
-    EXPECT_LE(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator).size(), 3u);
+    EXPECT_EQ(GetValue<VtArray<GfVec3f>>(result, kNormalsValueLocator), MakeVec3fArray(3));
 }
 
 #endif // PXR_VERSION >= 2405
