@@ -229,6 +229,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES_MESH_ADAPTER
     testMeshAdapterVisibility.py
     cpp/testMeshAdapterTransform.py|disabledOn:HdFlash:HYDRA-2666 # HYDRA-2666 : Dirtying is not received properly
     cpp/testMeshPrimvars.py
+    cpp/testExtAttrConcurrency.py
     cpp/testMeshDirtyLocators.py|disabledOn:HdFlash:HYDRA-2667 # HYDRA-2667 : visibility update not received properly
     cpp/testMeshGeomSubsets.py
     cpp/testMeshSubdivTags.py

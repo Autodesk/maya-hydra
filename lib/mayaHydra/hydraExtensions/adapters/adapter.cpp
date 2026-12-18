@@ -171,12 +171,28 @@ void MayaHydraAdapter::RemoveCallbacks()
 VtValue MayaHydraAdapter::Get(const TfToken& key)
 {
     // Get extension/dynamic attributes stored as primvars.
-    auto it = _extAttrNameToValueMap.find(key.GetText());
-    if (it != _extAttrNameToValueMap.end()) {
+    const auto snapshot = _LoadExtAttrSnapshot();
+    auto       it = snapshot->find(key.GetText());
+    if (it != snapshot->end()) {
         return it->second;
     }
     return {};
 };
+
+std::shared_ptr<const VtDictionary> MayaHydraAdapter::_LoadExtAttrSnapshot() const
+{
+    std::lock_guard<std::mutex> lock(_extAttrSnapshotMutex);
+    return _extAttrSnapshot;
+}
+
+void MayaHydraAdapter::_PublishExtAttrSnapshot(std::shared_ptr<const VtDictionary> snapshot)
+{
+    {
+        std::lock_guard<std::mutex> lock(_extAttrSnapshotMutex);
+        _extAttrSnapshot.swap(snapshot);
+    }
+    // snapshot now holds the previous map, released here outside the lock.
+}
 
 bool MayaHydraAdapter::HasType(const TfToken& typeId) const
 {
@@ -218,19 +234,26 @@ HdPrimvarDescriptorVector MayaHydraAdapter::GetPrimvarDescriptors(HdInterpolatio
 {
     // All extension/dynamic attributes as custom primvars.
     if (interpolation == HdInterpolationConstant) {
-        if (_extAttrMapNeedUpdate) {
+        if (_extAttrMapNeedUpdate.load()) {
             MayaHydra::DgAccessLock dgLock;
-            MAYAHYDRA_NS::GetExtensionAndDynamicAttributesFromNode(
-                GetNode(),
-                _extAttrNameToValueMap);
-            // A dirty deferred for this prim (see MayaHydraSceneIndex::DeferDirtyScope) means Maya
-            // may not have stored the new value yet: rebuild again after it is sent.
-            _extAttrMapNeedUpdate
-                = _mayaHydraSceneIndex && _mayaHydraSceneIndex->HasDeferredDirty(_id);
+            // Re-check under the lock: a concurrent caller may have rebuilt already. Clearing the
+            // flag before reading Maya keeps a dirty mark that arrives during the rebuild.
+            if (_extAttrMapNeedUpdate.exchange(false)) {
+                auto attrs = std::make_shared<VtDictionary>();
+                MAYAHYDRA_NS::GetExtensionAndDynamicAttributesFromNode(GetNode(), *attrs);
+                _PublishExtAttrSnapshot(std::move(attrs));
+                // A dirty deferred for this prim (see MayaHydraSceneIndex::DeferDirtyScope) means
+                // Maya may not have stored the new value yet: rebuild again after it is sent.
+                if (_mayaHydraSceneIndex && _mayaHydraSceneIndex->HasDeferredDirty(_id)) {
+                    _extAttrMapNeedUpdate = true;
+                }
+            }
         }
+        const auto snapshot = _LoadExtAttrSnapshot();
         // Use constant interpolation and none role for all primvars
         HdPrimvarDescriptorVector descriptors;
-        for (auto it = _extAttrNameToValueMap.begin(); it != _extAttrNameToValueMap.end(); it++) {
+        descriptors.reserve(snapshot->size());
+        for (auto it = snapshot->begin(); it != snapshot->end(); it++) {
             descriptors.push_back({ TfToken(it->first), interpolation, HdPrimvarRoleTokens->none });
         }
         return descriptors;

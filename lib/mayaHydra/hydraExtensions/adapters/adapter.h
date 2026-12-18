@@ -45,10 +45,13 @@
 #include <maya/MPlug.h>
 #include <maya/MSelectionList.h>
 
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
-#include <map>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -256,8 +259,6 @@ protected:
     std::vector<MCallbackId> _callbacks;
     MayaHydraSceneIndex*     _mayaHydraSceneIndex;
     MObject                  _node;
-    VtDictionary             _extAttrNameToValueMap;
-    bool                     _extAttrMapNeedUpdate { true };
 
     bool _isPopulated = false;
 
@@ -266,6 +267,24 @@ protected:
     // fills the cache.
     mutable bool _isRprimResolved { false };
     mutable bool _isRprimValue    { false };
+
+private:
+    std::shared_ptr<const VtDictionary> _LoadExtAttrSnapshot() const;
+    void _PublishExtAttrSnapshot(std::shared_ptr<const VtDictionary> snapshot);
+
+    // Extension/dynamic attribute values, read concurrently by Hydra threads. A published
+    // snapshot is never mutated: a rebuild publishes a new one.
+    // The mutex below only exists because C++17 has no std::atomic<std::shared_ptr>. Once
+    // __cpp_lib_atomic_shared_ptr is defined on all supported platforms (most standard libraries
+    // provide it in C++20 mode, but check each toolchain), replace _extAttrSnapshot and
+    // _extAttrSnapshotMutex with std::atomic<std::shared_ptr<const VtDictionary>>, and the
+    // bodies of the two helpers above with load() / store(). That simplifies the code but is not
+    // expected to be faster: common implementations are not lock-free.
+    std::shared_ptr<const VtDictionary> _extAttrSnapshot { std::make_shared<const VtDictionary>() };
+    // Leaf lock guarding only the _extAttrSnapshot pointer, used solely by _LoadExtAttrSnapshot()
+    // and _PublishExtAttrSnapshot(). Never call out, or acquire another lock, while holding it.
+    mutable std::mutex                  _extAttrSnapshotMutex;
+    std::atomic<bool>                   _extAttrMapNeedUpdate { true };
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
