@@ -13,7 +13,10 @@
 # limitations under the License.
 #
 
+import os
+
 import fixturesUtils
+import imageUtils
 import mtohUtils
 import mayaUsd
 import mayaUsd_createStageWithNewLayer
@@ -439,6 +442,78 @@ class TestUsdNativeInstancingIsolateSelect(mtohUtils.MayaHydraBaseTestCase):
         self.assertVisibility(visible, notVisible)
 
         disableIsolateSelect(modelPanel)
+
+    def test_isolateSelectExcludedInstancersNotDrawn(self):
+        '''Instances whose instancer is excluded from the isolate selection
+        must not be drawn.
+
+        The visibility checks above read the instancer mask in the scene
+        index, which can be right while the renderer still draws the
+        instances.  This test compares what is drawn: isolating A1 must look
+        like a scene where every other instance is deactivated.  A1 and B1
+        are the only instances of their prototype, C1 and C2 share one, so
+        the instancers of B1 and of C1 / C2 are both excluded.
+        '''
+        proxyShapePathStr = mayaUsd_createStageWithNewLayer.createStageWithNewLayer()
+        stage = mayaUsd.lib.GetPrim(proxyShapePathStr).GetStage()
+
+        points = [(-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5),
+                  (-0.5, 0.5, -0.5), (-0.5, -0.5, 0.5), (0.5, -0.5, 0.5),
+                  (0.5, 0.5, 0.5), (-0.5, 0.5, 0.5)]
+        indices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4,
+                   2, 3, 7, 6, 1, 2, 6, 5, 0, 4, 7, 3]
+        colors = {'A': (1, 0, 0), 'B': (0, 1, 0), 'C': (0, 0, 1)}
+        stage.DefinePrim('/protos', 'Scope')
+        for proto, color in colors.items():
+            UsdGeom.Xform.Define(stage, '/protos/proto%s' % proto)
+            mesh = UsdGeom.Mesh.Define(stage, '/protos/proto%s/geo' % proto)
+            mesh.CreatePointsAttr(points)
+            mesh.CreateFaceVertexCountsAttr([4] * 6)
+            mesh.CreateFaceVertexIndicesAttr(indices)
+            mesh.CreateDisplayColorAttr([color])
+        UsdGeom.Imageable(stage.GetPrimAtPath('/protos')).MakeInvisible()
+
+        instances = [('A1', 'A'), ('B1', 'B'), ('C1', 'C'), ('C2', 'C')]
+        for i, (name, proto) in enumerate(instances):
+            xform = UsdGeom.Xform.Define(stage, '/' + name)
+            xform.AddTranslateOp().Set((i * 2.0, 0, 0))
+            prim = xform.GetPrim()
+            prim.GetReferences().AddInternalReference('/protos/proto' + proto)
+            prim.SetInstanceable(True)
+
+        cmds.refresh()
+        cmds.viewFit(all=True)
+        # Draw a few frames before isolating, as a user would. HdFlash first
+        # loads geometry into a static pool that it rebuilds from the scene on
+        # any edit, and seals it after two frames without new geometry; from
+        # then on an edit only updates the prims it dirties. Isolating
+        # before the seal would not test that path.
+        for _ in range(5):
+            cmds.refresh(force=True)
+
+        # A1 stays selected while isolated, as after Show > Isolate Select >
+        # View Selected: the reference below selects it too, so both images
+        # draw its selection highlight.
+        modelPanel = 'modelPanel4'
+        a1Path = proxyShapePathStr + ',/A1'
+        cmds.select(a1Path)
+        enableIsolateSelect(modelPanel)
+        cmds.refresh()
+
+        snapshotDir = self.getSnapshotDir()
+        isolatedImage = os.path.join(snapshotDir, 'isolateA1.png')
+        imageUtils.snapshot(isolatedImage, width=400, height=300)
+
+        disableIsolateSelect(modelPanel)
+        for name, _ in instances[1:]:
+            stage.GetPrimAtPath('/' + name).SetActive(False)
+        cmds.select(a1Path)
+        cmds.refresh()
+
+        referenceImage = os.path.join(snapshotDir, 'onlyA1Active.png')
+        imageUtils.snapshot(referenceImage, width=400, height=300)
+
+        self.assertImagesClose(isolatedImage, referenceImage, 0.1, 0.5)
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())
