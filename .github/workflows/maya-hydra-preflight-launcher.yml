@@ -7,6 +7,10 @@ on:
     branches: [dev]
     types:    [assigned]
 
+# Least privilege for the GITHUB_TOKEN: the job only reads repositories.
+permissions:
+  contents: read
+
 jobs:
 
 #  clang_format_linter:

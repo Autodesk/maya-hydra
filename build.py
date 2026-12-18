@@ -120,8 +120,9 @@ def GetGitHeadInfo(context):
     """Returns HEAD commit id and date."""
     try:
         with CurrentWorkingDirectory(context.mayaHydraSrcDir):
-            commitSha = subprocess.check_output('git rev-parse HEAD', shell = True).decode()
-            commitDate = subprocess.check_output('git show -s HEAD --format="%ad"', shell = True).decode()
+            # Argument lists without a shell: no part of the command is shell-interpreted.
+            commitSha = subprocess.check_output(['git', 'rev-parse', 'HEAD']).decode()
+            commitDate = subprocess.check_output(['git', 'show', '-s', 'HEAD', '--format=%ad']).decode()
             return commitSha, commitDate
     except Exception as exp:
         PrintError("Failed to run git commands : {exp}".format(exp=exp))
@@ -469,37 +470,61 @@ def SetupMayaQt(context):
                 if not qtComponentsToFind:  # Once we've found them all, we are done.
                     return True
 
-    def safeTarfileExtract(members):
+    def isWithin(path, base):
+        """True if path, once resolved, is base or inside it. A string prefix
+        test is not enough: base '/x/Qt' would also accept '/x/Qt-other/file'."""
+        path = os.path.normcase(os.path.realpath(path))
+        base = os.path.normcase(os.path.realpath(base))
+        try:
+            return os.path.commonpath([path, base]) == base
+        except ValueError:
+            # Paths on different Windows drives.
+            return False
+
+    def safeTarfileExtract(members, extract_path):
         """Use a function to look for bad paths in the tarfile archive to fix
         security/bandit B202: tarfile_unsafe_members."""
 
-        def isBadPath(path, base):
-            return not os.path.realpath(os.path.abspath(os.path.join(base, path))).startswith(base)
-        def isBadLink(info, base):
-            # Links are interpreted relative to the directory containing the link.
-            tip = os.path.realpath(os.path.abspath(os.path.join(base, os.path.dirname(info.name))))
-            return isBadPath(info.linkname, base=tip)
+        # Validate against the folder the archive is extracted to, not the
+        # current working directory.
+        base = os.path.realpath(os.path.abspath(extract_path))
 
-        base = os.path.realpath(os.path.abspath('.'))
+        def isBadPath(path, root):
+            return not isWithin(os.path.join(root, path), base)
+        def isBadLink(info):
+            if info.issym():
+                # Symbolic links are interpreted relative to the directory containing the link.
+                return isBadPath(info.linkname, os.path.join(base, os.path.dirname(info.name)))
+            # Hard links name another archive member, relative to the extraction root.
+            return isBadPath(info.linkname, base)
+
         result = []
+        symlinks = set()
         for finfo in members:
             # If any bad paths for links are found in the tarfile, print an error
             # and don't extract anything from tarfile.
+            # These checks run before anything is extracted, so they cannot follow links
+            # the archive itself creates. Reject '..' in member names, and any member
+            # written at or through a symbolic link created earlier in the archive.
+            parts = [p for p in finfo.name.split('/') if p not in ('', '.')]
+            if '..' in parts or any('/'.join(parts[:i]) in symlinks for i in range(1, len(parts) + 1)):
+                PrintError('Found illegal path {path} in tarfile, blocking tarfile extraction.'.format(path=finfo.name))
+                return []
             if isBadPath(finfo.name, base):
                 PrintError('Found illegal path {path} in tarfile, blocking tarfile extraction.'.format(path=finfo.name))
                 return []
-            elif (finfo.issym() or finfo.islnk()) and isBadLink(finfo, base):
+            elif (finfo.issym() or finfo.islnk()) and isBadLink(finfo):
                 PrintError('Found illegal link {link} in tarfile, blocking tarfile extraction.'.format(link=finfo.linkname))
                 return []
-            else:
-                result.append(finfo)
+            if finfo.issym():
+                symlinks.add('/'.join(parts))
+            result.append(finfo)
         return result
     
     def safeZipfileExtract(zip_file, extract_path='.'):
         with zipfile.ZipFile(zip_file, 'r') as zf:
             for member in zf.infolist():
-                file_path = os.path.realpath(os.path.join(extract_path, member.filename))
-                if file_path.startswith(os.path.realpath(extract_path)):
+                if isWithin(os.path.join(extract_path, member.filename), extract_path):
                     zf.extract(member, extract_path)
 
     # The list of directories (in order) that we'll search.
@@ -535,9 +560,13 @@ def SetupMayaQt(context):
                         if ext == '.zip':
                             safeZipfileExtract(qtArchive, qtZipDirFolder)
                         else:
-                            archive = tarfile.open(qtArchive, mode='r')
-                            archive.extractall(qtZipDirFolder, members=safeTarfileExtract(archive.getmembers()))
-                            archive.close()
+                            with tarfile.open(qtArchive, mode='r') as archive:
+                                if hasattr(tarfile, 'data_filter'):
+                                    # Python 3.12+ and security backports (PEP 706): each member is
+                                    # checked as it is extracted, so links created earlier are followed.
+                                    archive.extractall(qtZipDirFolder, filter='data')
+                                else:
+                                    archive.extractall(qtZipDirFolder, members=safeTarfileExtract(archive.getmembers(), qtZipDirFolder))
                     except zipfile.BadZipfile as error:
                         PrintError(str(error))
                     except tarfile.TarError as error:

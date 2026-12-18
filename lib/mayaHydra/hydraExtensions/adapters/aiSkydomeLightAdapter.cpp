@@ -23,6 +23,8 @@
 #include <mayaHydraLib/mayaUtils.h>
 #include <mayaHydraLib/sceneIndex/mayaHydraSceneIndex.h>
 
+#include <pxr/base/arch/fileSystem.h>
+#include <pxr/base/tf/fileUtils.h>
 #include <pxr/base/tf/type.h>
 #include <pxr/imaging/hd/light.h>
 #include <pxr/imaging/hio/image.h>
@@ -46,8 +48,12 @@ class MayaHydraSceneIndex;
  */
 class MayaHydraAiSkyDomeLightAdapter : public MayaHydraLightAdapter
 {
-    /// Temp folder path from the OS
-    static std::string _tmpFolderPath;
+    /// Private folder holding this light's textures, created inside the OS temp
+    /// folder (TMPDIR, else TEMP) with a unique name and no write access for other
+    /// users, so that nobody else can plant a file or link at a texture path.
+    /// Empty if no temp folder is set or the folder could not be created: no
+    /// constant color texture is written then.
+    std::string _tmpFolderPath;
 
     /// The 1x1 constant color textures written for this light, which Hydra uses when
     /// nothing is connected to the color, as it ignores the color of a dome light
@@ -122,25 +128,21 @@ public:
     MayaHydraAiSkyDomeLightAdapter(MayaHydraSceneIndex* mayaHydraSceneIndex, const MDagPath& dag)
         : MayaHydraLightAdapter(mayaHydraSceneIndex, dag)
     {
-        if (_tmpFolderPath.empty()) {
-            std::string tmpDir = TfGetenv("TMPDIR");
-            if (!tmpDir.empty()) {
-                _tmpFolderPath = tmpDir;
-            }
-            else
-            {
-                tmpDir = TfGetenv("TEMP");
-                if (!tmpDir.empty()) {
-                    _tmpFolderPath = tmpDir;
-                }
-            }
+        std::string tmpDir = TfGetenv("TMPDIR");
+        if (tmpDir.empty()) {
+            tmpDir = TfGetenv("TEMP");
+        }
+        if (!tmpDir.empty()) {
+            // Created exclusively, with 0750 permissions on Linux and macOS.
+            _tmpFolderPath = ArchMakeTmpSubdir(tmpDir, "HydraAiSkyDomeLight");
         }
     }
 
     virtual ~MayaHydraAiSkyDomeLightAdapter()
     {
-        for (const std::string& path : _constantColorTextures) {
-            std::remove(path.c_str());
+        // Deletes the remaining textures with their folder.
+        if (!_tmpFolderPath.empty()) {
+            TfRmTree(_tmpFolderPath, TfWalkIgnoreErrorHandler);
         }
     }
 
@@ -221,9 +223,6 @@ public:
         return MayaHydraLightAdapter::GetLightParamValue(paramName);
     }
 };
-
-// Static variables from MayaHydraAiSkyDomeLightAdapter
-std::string MayaHydraAiSkyDomeLightAdapter::_tmpFolderPath;
 
 TF_REGISTRY_FUNCTION(TfType)
 {
