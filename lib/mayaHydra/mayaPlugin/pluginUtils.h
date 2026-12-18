@@ -73,6 +73,11 @@ void                                 MtohSetMayaHydraPluginLocation(const std::f
 std::optional<int>
 MtohGetRenderSettingMaxValue(const PXR_NS::TfToken& renderer, const PXR_NS::TfToken& key);
 
+/// False if the setting \p key of \p renderer has no effect on this machine, e.g. Flash's DLSS
+/// settings without an NVIDIA GPU on Vulkan. Such settings keep their attribute, so scenes that
+/// set them still load, but the settings UI leaves them out.
+bool MtohIsRenderSettingAvailable(const PXR_NS::TfToken& renderer, const PXR_NS::TfToken& key);
+
 // Register a Hydra renderer to Maya's renderer registry.
 bool registerRenderer(const MtohRendererDescription& desc);
 

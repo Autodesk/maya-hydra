@@ -999,7 +999,8 @@ void MtohRenderGlobals::BuildOptionsMenu(
     };
     std::vector<UiEntry> entries;
     for (const auto& desc : rendererSettingDescriptors) {
-        if (!_IsSupportedAttribute(desc.defaultValue)) {
+        if (!_IsSupportedAttribute(desc.defaultValue)
+            || !MtohIsRenderSettingAvailable(rendererDesc.rendererName, desc.key)) {
             continue;
         }
         entries.push_back({ desc.key,

@@ -53,7 +53,7 @@ the render delegate reports them.
 | `categories[].settings` | no | Settings in display order. A bare key uses the render delegate's display name as the label. An object can set its own `label`. |
 | `categories[].settings[].options` | no | Shows a dropdown instead of a field. For an integer setting, the entries are labels for the values 0, 1, 2... in order. For a token or string setting, they are the values themselves, shown as written. Ignored for settings of other types. MayaHydra can stop the list at the highest value the machine supports: for Flash's `hdFlash:lightingTier`, the ray-traced tiers only show on Vulkan or Metal with hardware ray tracing. |
 | `other` | no | The group for settings that no category lists, in delegate order. Defaults to `{"id": "other", "label": "Other", "collapsed": false}`. If a category has the same id, the leftovers are appended to it. |
-| `hidden` | no | Keys that are never shown. |
+| `hidden` | no | Keys that are never shown. MayaHydra also leaves out settings that have no effect on this machine: Flash's `hdFlash:dlssMode` and `hdFlash:dlssRayReconstruction` only show on Vulkan with an NVIDIA GPU that supports DLSS, in a Flash built with DLSS. |
 
 Keys are the render delegate's setting ids, such as `maxLights` or `hdFlash:gtao`. Three
 MayaHydra attributes can be placed the same way: `mtohMaximumShadowMapResolution` (Storm),

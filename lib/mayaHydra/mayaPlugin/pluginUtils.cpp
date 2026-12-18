@@ -31,7 +31,11 @@
 
 #include <mayaHydraLib/tokens.h>
 
+#include <pxr/base/arch/library.h>
+#include <pxr/base/plug/plugin.h>
+#include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/diagnostic.h>
+#include <pxr/base/tf/type.h>
 #include <pxr/imaging/glf/contextCaps.h>
 #include <pxr/imaging/hgi/capabilities.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -104,31 +108,73 @@ bool _SupportsMotionBlur(const HdRendererPlugin& plugin, const HdRenderDelegate*
     return delegate && isTrue(HdRenderCapabilitiesSchema(delegate->GetCapabilities()).GetMotionBlur());
 }
 
-// Flash's highest lighting tier on this machine (HdFlLightingTier). This follows
-// HdFlRenderPipeline::DetectMaxLightingTier, which only runs once Flash has a device: the
-// ray-traced tiers need hardware ray tracing, which only the Vulkan and Metal backends of a USD
-// with HGI ray tracing report. Flash can still cap lower (no path-trace stage, few OpenGL SSBO
-// bindings) and clamps a higher tier itself.
-int _DetectFlashMaxLightingTier()
+// Calls one of the availability queries Flash's stages plugin exports (see its dlssRuntime.cpp).
+// The plugin only declares HdFlDlssVulkanCreationHook when Flash is built with DLSS, and NGX only
+// binds to a device while it is alive, so call this while the probe device exists.
+bool _QueryFlashDlss(const char* symbol)
 {
-    constexpr int kSoftShadows = 2;
-    constexpr int kPathTraced = 6;
+    const TfType hookType = TfType::FindByName("HdFlDlssVulkanCreationHook");
+    if (hookType.IsUnknown()) {
+        return false;
+    }
+    const PlugPluginPtr plugin = PlugRegistry::GetInstance().GetPluginForType(hookType);
+    if (!plugin || !plugin->IsLoaded()) {
+        return false;
+    }
+    void* library = ArchLibraryOpen(plugin->GetPath(), ARCH_LIBRARY_NOW);
+    if (!library) {
+        return false;
+    }
+    using QueryFn = int (*)();
+    const auto query = reinterpret_cast<QueryFn>(ArchLibraryGetSymbolAddress(library, symbol));
+    const bool available = query && query() != 0;
+    ArchLibraryClose(library);
+    return available;
+}
+
+// What Flash can do on this machine, for the settings that depend on its device.
+struct _FlashDeviceCaps
+{
+    // Highest HdFlLightingTier.
+    int  maxLightingTier = 2; // Soft shadows
+    bool dlss = false;
+    bool dlssRayReconstruction = false;
+};
+
+// Flash only knows these once it has a device, so this creates the device the viewport would
+// (see MtohRenderOverride). The lighting tier follows HdFlRenderPipeline::DetectMaxLightingTier:
+// the ray-traced tiers need hardware ray tracing, which only the Vulkan and Metal backends of a
+// USD with HGI ray tracing report. Flash can still cap lower (no path-trace stage, few OpenGL SSBO
+// bindings) and clamps a higher tier itself. DLSS needs a Vulkan device on an NVIDIA GPU, and a
+// Flash built with it.
+const _FlashDeviceCaps& _DetectFlashDeviceCaps()
+{
+    static const _FlashDeviceCaps caps = []() {
+        _FlashDeviceCaps   result;
+        const HgiUniquePtr hgi = Hgi::CreatePlatformDefaultHgi();
+        if (hgi && hgi->IsBackendSupported()) {
 #if __has_include(<pxr/imaging/hgi/accelerationStructure.h>)
-    // The device the viewport would create, see MtohRenderOverride.
-    const HgiUniquePtr hgi = Hgi::CreatePlatformDefaultHgi();
-    const bool         hasRT = hgi && hgi->IsBackendSupported()
-        && hgi->GetAPIName() != HgiTokens->OpenGL
-        && hgi->GetCapabilities()->IsSet(HgiDeviceCapabilitiesBitsRayTracing);
-    TF_DEBUG_MSG(
-        MAYAHYDRAPLUGIN_RENDER_SETTINGS_UI,
-        "Render settings UI: Flash lighting tiers up to %d (%s, ray tracing %s).\n",
-        hasRT ? kPathTraced : kSoftShadows,
-        hgi ? hgi->GetAPIName().GetText() : "no device",
-        hasRT ? "available" : "not available");
-    return hasRT ? kPathTraced : kSoftShadows;
-#else
-    return kSoftShadows;
+            constexpr int kPathTraced = 6;
+            if (hgi->GetAPIName() != HgiTokens->OpenGL
+                && hgi->GetCapabilities()->IsSet(HgiDeviceCapabilitiesBitsRayTracing)) {
+                result.maxLightingTier = kPathTraced;
+            }
 #endif
+            result.dlss = _QueryFlashDlss("HdFlDlssIsAvailable");
+            result.dlssRayReconstruction
+                = result.dlss && _QueryFlashDlss("HdFlDlssIsRayReconstructionAvailable");
+        }
+        TF_DEBUG_MSG(
+            MAYAHYDRAPLUGIN_RENDER_SETTINGS_UI,
+            "Render settings UI: Flash on %s: lighting tiers up to %d, DLSS %s, DLSS ray "
+            "reconstruction %s.\n",
+            hgi ? hgi->GetAPIName().GetText() : "no device",
+            result.maxLightingTier,
+            result.dlss ? "available" : "not available",
+            result.dlssRayReconstruction ? "available" : "not available");
+        return result;
+    }();
+    return caps;
 }
 
 void _ApplyRenderSettingDefaultOverrides(HdRenderSettingDescriptorList& descriptors)
@@ -274,8 +320,25 @@ std::optional<int> MtohGetRenderSettingMaxValue(const TfToken& renderer, const T
         || MGlobal::mayaState() != MGlobal::kInteractive) {
         return std::nullopt;
     }
-    static const int maxTier = _DetectFlashMaxLightingTier();
-    return maxTier;
+    return _DetectFlashDeviceCaps().maxLightingTier;
+}
+
+bool MtohIsRenderSettingAvailable(const TfToken& renderer, const TfToken& key)
+{
+    static const TfToken kFlashDlssMode("hdFlash:dlssMode");
+    static const TfToken kFlashDlssRayReconstruction("hdFlash:dlssRayReconstruction");
+    // Same as MtohGetRenderSettingMaxValue: no device probe outside interactive sessions.
+    if (renderer != MayaHydraRendererTokens->HdFlashRendererPlugin
+        || MGlobal::mayaState() != MGlobal::kInteractive) {
+        return true;
+    }
+    if (key == kFlashDlssMode) {
+        return _DetectFlashDeviceCaps().dlss;
+    }
+    if (key == kFlashDlssRayReconstruction) {
+        return _DetectFlashDeviceCaps().dlssRayReconstruction;
+    }
+    return true;
 }
 
 void MtohSetMayaHydraPluginLocation(const std::filesystem::path& mayaHydraLocation)

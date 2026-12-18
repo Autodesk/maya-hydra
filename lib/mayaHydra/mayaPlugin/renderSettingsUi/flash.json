@@ -8,8 +8,7 @@
       "settings": [
         {"key": "hdFlash:lightingTier", "label": "Lighting tier", "options": ["No shadows", "Shadow maps", "Soft shadows", "Ray traced", "Advanced", "Splat GI", "Path traced"]},
         {"key": "hdFlash:enableAdaptiveTessellation", "label": "Adaptive subdivision tessellation"},
-        {"key": "hdFlash:dlssMode", "label": "DLSS mode", "options": ["off", "dlaa", "quality", "balanced", "performance", "ultraPerformance"]},
-        {"key": "hdFlash:dlssPreset", "label": "DLSS preset", "options": ["default", "J", "K", "L", "M"]}
+        {"key": "hdFlash:dlssMode", "label": "DLSS mode", "options": ["off", "dlaa", "quality", "balanced", "performance", "ultraPerformance"]}
       ]
     },
     {
@@ -18,7 +17,6 @@
       "collapsed": false,
       "settings": [
         {"key": "hdFlash:shadowAtlasSize", "label": "Shadow atlas size"},
-        {"key": "hdFlash:shadowMaxTilesPerFrame", "label": "Shadow tiles per frame"},
         {"key": "hdFlash:clusteredLighting", "label": "Clustered lighting"},
         {"key": "hdFlash:clusterLightCutoff", "label": "Clustered light cutoff"},
         {"key": "hdFlash:iblLightExtraction", "label": "IBL light extraction"},
@@ -149,5 +147,5 @@
     }
   ],
   "other": {"id": "other", "label": "Other", "collapsed": true},
-  "hidden": ["hdFlash:useAreaLightGuides"]
+  "hidden": ["hdFlash:useAreaLightGuides", "hdFlash:dlssPreset", "hdFlash:shadowMaxTilesPerFrame"]
 }
