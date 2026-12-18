@@ -25,6 +25,7 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/containerDataSourceEditor.h>
 #include <pxr/imaging/hd/instanceSchema.h>
+#include <pxr/imaging/hd/instancedBySchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/tokens.h>
@@ -199,6 +200,15 @@ HdSceneIndexPrim IsolateSelectSceneIndex::GetPrim(const SdfPath& primPath) const
         // select, matching VP2 behavior.  Skip visOff for them.
         auto lightSchema = HdLightSchema::GetFromParent(inputPrim.dataSource);
         if (lightSchema.IsDefined()) {
+            return inputPrim;
+        }
+
+        // A prim of an instancer prototype is drawn only through its
+        // instancer, whose mask decides which instances are drawn: keep its
+        // visibility. Changing it here would go unnotified, as
+        // _DirtyVisibilityRecursive stops at instancers.
+        if (inputPrim.primType != HdPrimTypeTokens->instancer
+            && HdInstancedBySchema::GetFromParent(inputPrim.dataSource).IsDefined()) {
             return inputPrim;
         }
 
