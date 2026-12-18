@@ -450,7 +450,7 @@ class TestUsdNativeInstancingIsolateSelect(mtohUtils.MayaHydraBaseTestCase):
         The visibility checks above read the instancer mask in the scene
         index, which can be right while the renderer still draws the
         instances.  This test compares what is drawn: isolating A1 must look
-        like a scene where every other instance is deactivated.  A1 and B1
+        like a scene where every other instance is hidden.  A1 and B1
         are the only instances of their prototype, C1 and C2 share one, so
         the instancers of B1 and of C1 / C2 are both excluded.
         '''
@@ -504,13 +504,16 @@ class TestUsdNativeInstancingIsolateSelect(mtohUtils.MayaHydraBaseTestCase):
         isolatedImage = os.path.join(snapshotDir, 'isolateA1.png')
         imageUtils.snapshot(isolatedImage, width=400, height=300)
 
+        # Hide the other instances rather than deactivate them: deactivating
+        # native instances makes USD reassign the prototypes, and Hydra can
+        # then draw A1 with a stale prototype.
         disableIsolateSelect(modelPanel)
         for name, _ in instances[1:]:
-            stage.GetPrimAtPath('/' + name).SetActive(False)
+            UsdGeom.Imageable(stage.GetPrimAtPath('/' + name)).MakeInvisible()
         cmds.select(a1Path)
         cmds.refresh()
 
-        referenceImage = os.path.join(snapshotDir, 'onlyA1Active.png')
+        referenceImage = os.path.join(snapshotDir, 'onlyA1Visible.png')
         imageUtils.snapshot(referenceImage, width=400, height=300)
 
         self.assertImagesClose(isolatedImage, referenceImage, 0.1, 0.5)
