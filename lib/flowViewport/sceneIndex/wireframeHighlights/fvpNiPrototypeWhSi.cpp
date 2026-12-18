@@ -39,8 +39,11 @@ bool _IsNativePrototype(const HdSceneIndexBaseRefPtr& sceneIndex, const SdfPath&
     if (!instancedBySchema.IsDefined()) {
         return false;
     }
-    SdfPath instancerPath = instancedBySchema.GetPaths()->GetTypedValue(0)[0];
-    HdSceneIndexPrim instancerPrim = sceneIndex->GetPrim(instancerPath);
+    auto instancerPaths = Fvp::GetTypedValueOrDefault(instancedBySchema.GetPaths());
+    if (instancerPaths.empty()) {
+        return false;
+    }
+    HdSceneIndexPrim instancerPrim = sceneIndex->GetPrim(instancerPaths[0]);
     HdInstancerTopologySchema instancerTopologySchema = HdInstancerTopologySchema::GetFromParent(instancerPrim.dataSource);
     return instancerTopologySchema.GetInstanceLocations() != nullptr;
 }
@@ -74,18 +77,19 @@ HdSceneIndexPrim NiPrototypeWhSi::GetHighlightPrim(const SdfPath &selectionPath,
     HdSelectionSchema activeSelection = activeSelectionsSchema.GetElement(std::stoul(selectionKey.second));
 
     HdInstanceIndicesSchema instanceIndices = activeSelection.GetNestedInstanceIndices().GetElement(0);
-    auto instanceIndex = instanceIndices.GetInstanceIndices()->GetTypedValue(0).front();
-    HdInstancedBySchema instancedBySchema = HdInstancedBySchema::GetFromParent(prim.dataSource);
-    auto instancerPaths = instancedBySchema.GetPaths();
-    if (instancerPaths) {
-        auto instancerPath = instancerPaths->GetTypedValue(0).front();
-        HdSceneIndexPrim instancerPrim = GetInputSceneIndex()->GetPrim(instancerPath);
+    auto selectedInstanceIndices = GetTypedValueOrDefault(instanceIndices.GetInstanceIndices());
+    auto instancerPaths = GetTypedValueOrDefault(HdInstancedBySchema::GetFromParent(prim.dataSource).GetPaths());
+    if (!selectedInstanceIndices.empty() && !instancerPaths.empty()) {
+        HdSceneIndexPrim instancerPrim = GetInputSceneIndex()->GetPrim(instancerPaths.front());
         HdPrimvarsSchema primvarsSchema = HdPrimvarsSchema::GetFromParent(instancerPrim.dataSource);
         auto instanceTransformsSchema = primvarsSchema.GetPrimvar(HdInstancerTokens->instanceTransforms);
-        auto instanceTransforms = HdTypedSampledDataSource<VtArray<GfMatrix4d>>::Cast(instanceTransformsSchema.GetPrimvarValue());
-        auto instanceXform = instanceTransforms->GetTypedValue(0)[instanceIndex];
-        auto prototypeXform = HdXformSchema::GetFromParent(prim.dataSource).GetMatrix()->GetTypedValue(0);
-        dsEditor.Set(HdXformSchema::GetDefaultLocator().Append(HdXformSchemaTokens->matrix), HdRetainedTypedSampledDataSource<GfMatrix4d>::New(prototypeXform * instanceXform));
+        auto instanceTransforms = GetTypedValueOrDefault(
+            HdTypedSampledDataSource<VtArray<GfMatrix4d>>::Cast(instanceTransformsSchema.GetPrimvarValue()));
+        // Without the instance transform, the prototype keeps its own transform.
+        if (auto instanceXform = GetElementOrNull(instanceTransforms, selectedInstanceIndices.front())) {
+            auto prototypeXform = GetTypedValueOr(HdXformSchema::GetFromParent(prim.dataSource).GetMatrix(), GfMatrix4d(1.0));
+            dsEditor.Set(HdXformSchema::GetDefaultLocator().Append(HdXformSchemaTokens->matrix), HdRetainedTypedSampledDataSource<GfMatrix4d>::New(prototypeXform * *instanceXform));
+        }
     }
 
     dsEditor.Set(HdInstancedBySchema::GetDefaultLocator(), HdBlockDataSource::New());

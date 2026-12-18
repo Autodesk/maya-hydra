@@ -22,6 +22,7 @@ target_sources(${TARGET_NAME}
         testFootPrintNotifications.cpp
         testFvpDirtyNotifier.cpp
         testHydraPrim.cpp
+        testHydraSchemaRobustness.cpp
         testMayaHydraSceneIndex.cpp
         testMayaSceneFlattening.cpp
         testMayaUsdUfeItems.cpp

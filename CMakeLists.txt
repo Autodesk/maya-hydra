@@ -332,6 +332,11 @@ if (BUILD_TESTS)
         COMMAND ${CMAKE_COMMAND}
             -P "${CMAKE_SOURCE_DIR}/cmake/tests/testParseTestLabelGroups.cmake"
     )
+    add_test(
+        NAME mayaHydra_flowViewportTypedValueGuard
+        COMMAND ${CMAKE_COMMAND}
+            -P "${CMAKE_SOURCE_DIR}/cmake/tests/testFlowViewportTypedValueGuard.cmake"
+    )
     add_subdirectory(test)
 endif()
 

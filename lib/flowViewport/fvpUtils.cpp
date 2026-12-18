@@ -77,11 +77,15 @@ Fvp::PrimSelection ConvertHydraToFvpSelection(const SdfPath& primPath, const HdS
 #endif
     for (size_t iNestedInstanceIndices = 0; iNestedInstanceIndices < nestedInstanceIndicesSchema.GetNumElements(); iNestedInstanceIndices++) {
         HdInstanceIndicesSchema instanceIndicesSchema = nestedInstanceIndicesSchema.GetElement(iNestedInstanceIndices);
-        auto instanceIndices = instanceIndicesSchema.GetInstanceIndices()->GetTypedValue(0);
+        const auto instancer = GetTypedValueOrDefault(instanceIndicesSchema.GetInstancer());
+        if (instancer.IsEmpty()) {
+            continue;
+        }
+        const auto instanceIndices = GetTypedValueOrDefault(instanceIndicesSchema.GetInstanceIndices());
         primSelection.nestedInstanceIndices.push_back(
             {
-                instanceIndicesSchema.GetInstancer()->GetTypedValue(0),
-                instanceIndicesSchema.GetPrototypeIndex()->GetTypedValue(0),
+                instancer,
+                GetTypedValueOr(instanceIndicesSchema.GetPrototypeIndex(), 0),
                 std::vector<int>(instanceIndices.begin(), instanceIndices.end())
             }
         );
