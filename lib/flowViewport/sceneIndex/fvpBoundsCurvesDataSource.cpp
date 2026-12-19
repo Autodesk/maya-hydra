@@ -18,6 +18,7 @@
 #include "flowViewport/fvpPurposeRenderTagsForPasses.h"
 #include "flowViewport/fvpUtils.h"
 
+#include <pxr/base/tf/staticTokens.h>
 #include <pxr/imaging/hd/basisCurvesSchema.h>
 #include <pxr/imaging/hd/basisCurvesTopologySchema.h>
 #include <pxr/imaging/hd/extentSchema.h>
@@ -85,6 +86,12 @@ protected:
     SdfPath                                       _colorPrimPath;
 };
 
+// For HdStorm: without this shading style, Storm lights curves and lines like surfaces, which
+// adds ambient and specular terms and washes out the wireframe color. With it
+// (HdStTokens->constantLighting), Storm draws them unlit, in the exact wireframe color.
+// Other render delegates ignore it.
+TF_DEFINE_PRIVATE_TOKENS(_tokens, (constantLighting));
+
 /// Base class for prim data sources.
 ///
 /// Provides:
@@ -134,6 +141,8 @@ public:
                 = HdLegacyDisplayStyleSchema::Builder()
                       .SetCullStyle(
                           HdRetainedTypedSampledDataSource<TfToken>::New(HdCullStyleTokens->nothing))
+                      .SetShadingStyle(
+                          HdRetainedTypedSampledDataSource<TfToken>::New(_tokens->constantLighting))
                       .Build();
             return src;
         }

@@ -32,6 +32,12 @@ KNOWN_FORMATS = {
     'png': 32,
 }
 
+def continueOnImageFailure():
+    '''When MAYAHYDRA_TEST_CONTINUE_ON_IMAGE_FAILURE is set, image comparison
+    failures are recorded as subTest failures and the test method keeps running,
+    so that all snapshots get rendered. Intended for local runs only.'''
+    return bool(os.environ.get("MAYAHYDRA_TEST_CONTINUE_ON_IMAGE_FAILURE"))
+
 def snapshot(outputPath, width=400, height=None):
     #Disable undo so that when we call undo it doesn't undo any operation from self.assertSnapshotClose
     cmds.undoInfo(stateWithoutFlush=False)
@@ -127,7 +133,11 @@ class ImageDiffingTestCase:
         cmds.undoInfo(stateWithoutFlush=True)
 
         if not result.passed:
-            self.fail(result.message)
+            if continueOnImageFailure():
+                with self.subTest(image=os.path.basename(imagePath1)):
+                    self.fail(result.message)
+            else:
+                self.fail(result.message)
         return result.returncode
 
     def assertImagesEqual(self, imagePath1, imagePath2):
