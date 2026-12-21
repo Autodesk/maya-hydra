@@ -258,10 +258,11 @@ private:
 
     void              _SetRenderPurposeTags(const MayaHydraParams& delegateParams);
 
-    static bool _PanelIsVisibleWithMotionBlur(const MString& panelName);
-    // Every frame, check if motion blur is on for a given panel and update the camera.
+    static bool _PanelIsActiveWithMotionBlur(const MString& panelName);
+    GfInterval  _ResolveMotionSampleWindow(const SdfPath& cameraPath) const;
+    // Every frame, update the single active motion-blurred camera and the post-process flag for Flash.
     void _UpdateMotionBlurredCamera(const std::string& panelKey, const SdfPath& cameraPath);
-    // Every frame, pass the shutter values to Maya for EM evaluation.
+    // Every frame, resolve the active viewport's camera shutter and push it to Maya's EM.
     void _UpdateMotionBlurRequest();
     void _CreateSceneIndicesChainAfterMergingSceneIndex(const MHWRender::MDrawContext& drawContext);
     HdSceneIndexBaseRefPtr _CreatePassFilteringSceneIndex(Fvp::FramePassDataPtr& filteringData);
@@ -714,8 +715,11 @@ private:
     bool _needToReplaceSelection = false;
     const bool _isUsingHdSt = false;
     const bool _isUsingHdFlash = false;
-    // Whether any panel in this override has motion blur on and the renderer supports it.
+    // Whether the active viewport panel in this override has motion blur on with an open shutter.
     bool       _motionBlurRequested = false;
+    bool       _hasMotionBlurPostFlag = false;
+    MString    _activeMotionBlurPanel;
+    GfInterval _activeMotionSampleWindow { 0.0, 0.0 };
     bool       _initializationAttempted = false;
     bool       _initializationSucceeded = false;
 

@@ -1868,10 +1868,13 @@ SdfPath MayaHydraSceneIndex::GetPrimPath(const MDagPath& dg, bool isSprim) const
 
 GfInterval MayaHydraSceneIndex::SamplingInterval(const MayaHydraParams& params)
 {
-    // For now the window is the global shutter. A camera may author a wider shutter of its own.
-    return params.motionSamplesEnabled()
-        ? GfInterval(params.motionSampleStart, params.motionSampleEnd)
-        : GfInterval(0.0, 0.0);
+    if (!params.motionSamplesEnabled()) {
+        return GfInterval(0.0, 0.0);
+    }
+    if (params.motionSampleWindow) {
+        return *params.motionSampleWindow;
+    }
+    return GfInterval(params.motionSampleStart, params.motionSampleEnd);
 }
 
 GfInterval MayaHydraSceneIndex::GetCurrentTimeSamplingInterval() const

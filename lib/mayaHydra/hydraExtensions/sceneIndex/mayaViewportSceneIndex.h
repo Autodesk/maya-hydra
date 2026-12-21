@@ -139,15 +139,15 @@ public:
         return _disabledLightPrims;
     }
 
-    // Whether any viewport draws this camera with motion blur.
+    // Set the single camera that currently has motion blur enabled (active viewport only).
+    // An empty path disables motion blur on all cameras.
     MAYAHYDRALIB_API
-    bool IsMotionBlurred(const PXR_NS::SdfPath& camera) const;
+    void SetMotionBlurredCamera(const PXR_NS::SdfPath& newBlurredCamera);
 
-    // Check if motion blur is turned on/off for a given viewport.
-    // An empty path means the viewport has no motion blur.
+    // Read a camera prim's shutter [open, close] upstream of the 0/0 motion-blur gate.
+    // Returns (0, 0) when the prim is missing, unauthored, or has open >= close.
     MAYAHYDRALIB_API
-    void SetMotionBlurredCamera(
-        const std::string& viewport, const PXR_NS::SdfPath& newBlurredCamera);
+    PXR_NS::GfInterval GetCameraShutter(const PXR_NS::SdfPath& cameraPath) const;
 
 protected:
     MayaViewportSceneIndex(PXR_NS::HdSceneIndexBaseRefPtr const& inputSceneIndex, PXR_NS::MayaHydraSceneIndexRefPtr const& mayaDataSceneIndex);
@@ -243,7 +243,8 @@ protected:
     // Inactive viewport lights, see GetDisabledLightPrims()
     std::set<PXR_NS::SdfPath> _disabledLightPrims;
 
-    std::map<std::string, PXR_NS::SdfPath> _blurredCameraByViewport;
+    // The single camera currently receiving motion blur (active viewport only).
+    PXR_NS::SdfPath _blurredCamera;
 };
 
 } // namespace MAYAHYDRA_NS_DEF
