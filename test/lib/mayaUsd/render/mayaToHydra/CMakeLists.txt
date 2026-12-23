@@ -151,7 +151,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testPassFiltering.py
     cpp/testLegacyHighlightPassRouting.py
     cpp/testDeferredHighlightWireInit.py
-    cpp/testRenderItemDirtyLocators.py
+    cpp/testRenderItemDirtyLocators.py|disabledOn:mayaGt2027:HYDRA-2829 # HYDRA-2829 : UV stream only supplied when a panel draws textured, so primvars/st is not dirtied
     cpp/testUnloadedPayloadBounds.py
 )
 
