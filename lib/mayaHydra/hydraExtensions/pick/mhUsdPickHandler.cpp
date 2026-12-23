@@ -294,11 +294,21 @@ std::vector<UsdPickHandler::HitPath> resolveGeomSubsetsPicking(
         #else
             HdGeomSubsetSchema geomSubsetSchema = HdGeomSubsetSchema(childPrim.dataSource);
         #endif
-        if (!geomSubsetSchema.IsDefined() || geomSubsetSchema.GetType()->GetTypedValue(0) != geomSubsetType) {
+        if (!geomSubsetSchema.IsDefined()) {
             continue;
         }
 
-        auto geomSubsetIndices = geomSubsetSchema.GetIndices()->GetTypedValue(0);
+        HdTokenDataSourceHandle typeDs = geomSubsetSchema.GetType();
+        if (!typeDs || typeDs->GetTypedValue(0) != geomSubsetType) {
+            continue;
+        }
+
+        HdIntArrayDataSourceHandle indicesDs = geomSubsetSchema.GetIndices();
+        if (!indicesDs) {
+            continue;
+        }
+
+        auto geomSubsetIndices = indicesDs->GetTypedValue(0);
         for (const auto& index : geomSubsetIndices) {
             if (index == componentIndex) {
                 HdPrimOriginSchema primOriginSchema = HdPrimOriginSchema::GetFromParent(childPrim.dataSource);
