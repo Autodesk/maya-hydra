@@ -25,6 +25,7 @@
 #include <pxr/pxr.h>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -66,6 +67,16 @@ const MtohRendererDescriptionVector& MtohGetRendererDescriptions();
 const MtohRendererSettings&          MtohGetRendererSettings();
 std::filesystem::path                MtohGetMayaHydraPluginLocation();
 void                                 MtohSetMayaHydraPluginLocation(const std::filesystem::path& mayaHydraLocation);
+
+/// The highest value the integer setting \p key of \p renderer can take on this machine, or
+/// nothing if MayaHydra does not bound it. A dropdown for the setting stops at this value.
+std::optional<int>
+MtohGetRenderSettingMaxValue(const PXR_NS::TfToken& renderer, const PXR_NS::TfToken& key);
+
+/// False if the setting \p key of \p renderer has no effect on this machine, e.g. Flash's DLSS
+/// settings without an NVIDIA GPU on Vulkan. Such settings keep their attribute, so scenes that
+/// set them still load, but the settings UI leaves them out.
+bool MtohIsRenderSettingAvailable(const PXR_NS::TfToken& renderer, const PXR_NS::TfToken& key);
 
 // Register a Hydra renderer to Maya's renderer registry.
 bool registerRenderer(const MtohRendererDescription& desc);
