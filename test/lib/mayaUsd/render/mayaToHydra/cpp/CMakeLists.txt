@@ -44,6 +44,7 @@ target_sources(${TARGET_NAME}
         testAiVolumeAdapter.cpp
         testCameraPrimvars.cpp
         testMeshPrimvars.cpp
+        testExtAttrConcurrency.cpp
         testDirtyLocators.cpp
         testRenderItemPrimvars.cpp
         testRenderItemTopologyUtil.cpp
