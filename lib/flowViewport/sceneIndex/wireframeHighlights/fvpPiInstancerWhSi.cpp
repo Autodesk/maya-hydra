@@ -44,7 +44,7 @@ VtBoolArray
 _GetSelectionHighlightMask(const HdInstancerTopologySchema& originalInstancerTopology, const HdSelectionsSchema& selections, const PXR_NS::VtBoolArray& selectedInstanceIndicies, size_t nbInstances)
 {
     VtBoolArray originalMask = 
-        originalInstancerTopology.GetMask()->GetTypedValue(0);
+        Fvp::GetTypedValueOrDefault(originalInstancerTopology.GetMask());
     if (!TF_VERIFY(originalMask.empty() || originalMask.size() == nbInstances, "Instancer mask has incorrect size.")) {
         return originalMask;
     }
@@ -68,7 +68,7 @@ _GetSelectionHighlightMask(const HdInstancerTopologySchema& originalInstancerTop
         }
 
         const auto nestedInstanceIndices = sn.GetNestedInstanceIndices();
-        if (!nestedInstanceIndices) {
+        if (!nestedInstanceIndices || nestedInstanceIndices.GetNumElements() == 0) {
             // We have a selection that has no instances, which means the whole
             // instancer is selected : this overrides any instances selection.
             return originalMask;
@@ -79,7 +79,7 @@ _GetSelectionHighlightMask(const HdInstancerTopologySchema& originalInstancerTop
         {
             const size_t innermost = nestedInstanceIndices.GetNumElements() - 1;
             auto instanceIndices = nestedInstanceIndices.GetElement(innermost);
-            for (const auto& instanceIndex : instanceIndices.GetInstanceIndices()->GetTypedValue(0)) {
+            for (const auto& instanceIndex : Fvp::GetTypedValueOrDefault(instanceIndices.GetInstanceIndices())) {
                 if (instanceIndex < 0 || static_cast<size_t>(instanceIndex) >= nbInstances) {
                     continue;
                 }
@@ -143,7 +143,7 @@ size_t _CountNbInstances(const PXR_NS::HdSceneIndexPrim& instancerPrim) {
     auto instanceIndices = instancerTopology.GetInstanceIndices();
     size_t totalInstances = 0;
     for (size_t iInstanceIndex = 0; iInstanceIndex < instanceIndices.GetNumElements(); iInstanceIndex++) {
-        auto protoInstances = instanceIndices.GetElement(iInstanceIndex)->GetTypedValue(0);
+        auto protoInstances = Fvp::GetTypedValueOrDefault(instanceIndices.GetElement(iInstanceIndex));
         totalInstances += protoInstances.size();
     }
     return totalInstances;
@@ -167,14 +167,14 @@ void _SeparateLeadAndActiveInstances(
     for (size_t snNdx = 0; snNdx < nbSelections; ++snNdx) {
         const auto sn = selectionsSchema.GetElement(snNdx);
         const auto nestedInstanceIndices = sn.GetNestedInstanceIndices();
-        if (!nestedInstanceIndices) continue;
+        if (!nestedInstanceIndices || nestedInstanceIndices.GetNumElements() == 0) continue;
         
         // The innermost level indexes this instancer. The outer levels, if any, index the
         // instancers that draw it (for example a native instance enclosing the point instancer).
         {
             const size_t innermost = nestedInstanceIndices.GetNumElements() - 1;
             auto instanceIndices = nestedInstanceIndices.GetElement(innermost);
-            for (const auto& instanceIndex : instanceIndices.GetInstanceIndices()->GetTypedValue(0)) {
+            for (const auto& instanceIndex : Fvp::GetTypedValueOrDefault(instanceIndices.GetInstanceIndices())) {
                 if (instanceIndex < 0 || static_cast<size_t>(instanceIndex) >= nbInstances) {
                     continue;
                 }

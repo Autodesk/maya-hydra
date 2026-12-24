@@ -43,8 +43,11 @@ bool _IsSupportedPointInstancePrototype(const HdSceneIndexBaseRefPtr& sceneIndex
     if (!instancedBySchema.IsDefined()) {
         return false;
     }
-    SdfPath instancerPath = instancedBySchema.GetPaths()->GetTypedValue(0)[0];
-    HdSceneIndexPrim instancerPrim = sceneIndex->GetPrim(instancerPath);
+    auto instancerPaths = Fvp::GetTypedValueOrDefault(instancedBySchema.GetPaths());
+    if (instancerPaths.empty()) {
+        return false;
+    }
+    HdSceneIndexPrim instancerPrim = sceneIndex->GetPrim(instancerPaths[0]);
     HdInstancerTopologySchema instancerTopologySchema = HdInstancerTopologySchema::GetFromParent(instancerPrim.dataSource);
     return instancerTopologySchema.GetInstanceLocations() == nullptr;
 }

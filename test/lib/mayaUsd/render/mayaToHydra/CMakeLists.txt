@@ -130,6 +130,7 @@ set(INTERACTIVE_TEST_SCRIPT_FILES
     cpp/testSinglePicking.py
     cpp/testSceneIndexDirtying.py
     cpp/testFvpDirtyNotifier.py
+    cpp/testHydraSchemaRobustness.py
     cpp/testMayaNodesAttributesDirtying.py|depOnPlugins:mtoa
     cpp/testLightPrimvars.py|depOnPlugins:mtoa
     cpp/testDataSourceNames.py
@@ -342,6 +343,8 @@ set(NO_LEGACY_COUNTERPART_TEST_SCRIPT_FILES
     # Mode-independent: it only reads a render setting, nothing is drawn selected.
     testViewportRenderSettings.py
     testUnneededHighlightWire.py
+    # Mode-independent: it calls Flow Viewport code on hand-built data sources, nothing is drawn.
+    cpp/testHydraSchemaRobustness.py
 )
 
 # These scripts cannot run in outline mode, so their primary run is forced to
