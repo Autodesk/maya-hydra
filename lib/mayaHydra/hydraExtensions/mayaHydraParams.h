@@ -17,9 +17,11 @@
 #ifndef MAYAHYDRALIB_PARAMS_H
 #define MAYAHYDRALIB_PARAMS_H
 
+#include <pxr/base/gf/interval.h>
 #include <pxr/pxr.h>
 
 #include <cstddef>
+#include <optional>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -49,10 +51,17 @@ struct MayaHydraParams
     bool  displaySmoothMeshes = true;
     int   refineLevel = 0;
     bool motionBlurRequested = false;
+    std::optional<GfInterval> motionSampleWindow;
 
     bool motionSamplesEnabled() const
     {
-        const bool shutterOpen = motionSampleStart != 0 || motionSampleEnd != 0;
+        // If motionSampleWindow is set by USD camera shutter, use it.
+        // Else, use the global shutter values.
+        const double start = motionSampleWindow ? motionSampleWindow->GetMin()
+                                                : static_cast<double>(motionSampleStart);
+        const double end   = motionSampleWindow ? motionSampleWindow->GetMax()
+                                                : static_cast<double>(motionSampleEnd);
+        const bool shutterOpen = start < end;
 #ifdef MAYA_HAS_VIEW_MOTION_BLUR_API
         return motionBlurRequested && shutterOpen;
 #else

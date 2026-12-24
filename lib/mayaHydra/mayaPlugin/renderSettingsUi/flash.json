@@ -145,5 +145,6 @@
       ]
     }
   ],
-  "other": {"id": "other", "label": "Other", "collapsed": true}
+  "other": {"id": "other", "label": "Other", "collapsed": true},
+  "hidden": ["hdFlash:motionBlurEnabled"]
 }

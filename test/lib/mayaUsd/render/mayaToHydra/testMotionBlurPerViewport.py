@@ -69,19 +69,19 @@ class TestMotionBlurPerViewport(mtohUtils.MayaHydraBaseTestCase):
         # No selection highlight: the cube alone.
         cmds.select(clear=True)
 
-    def addOtherViewport(self):
-        '''Shows a second viewport next to the test one, in the main window, drawn by Flash
-        through a camera of its own with the same view. Viewports looking through the same
-        camera share its motion blur.'''
+    def addOtherViewport(self, camera=None):
+        '''Shows a second viewport next to the test one, in the main window, drawn by Flash.
+        Uses a fresh camera with the same view by default, or shares `camera` when passed.'''
         testPanel = self.activeEditor.split("|")[-1]
         other = next(p for p in cmds.getPanel(type="modelPanel") if p != testPanel)
-        otherCamera = cmds.camera()[0]
-        cmds.setAttr(otherCamera + ".translate", 0, 0, 12, type="double3")
-        cmds.setAttr(otherCamera + ".rotate", 0, 0, 0, type="double3")
+        if camera is None:
+            camera = cmds.camera()[0]
+            cmds.setAttr(camera + ".translate", 0, 0, 12, type="double3")
+            cmds.setAttr(camera + ".rotate", 0, 0, 0, type="double3")
         self.twoPanes = True
         cmds.paneLayout("viewPanes", edit=True, configuration="vertical2")
         cmds.paneLayout("viewPanes", edit=True, setPane=[(testPanel, 1), (other, 2)])
-        cmds.modelEditor(other, edit=True, camera=otherCamera)
+        cmds.modelEditor(other, edit=True, camera=camera)
         mtohUtils.setRenderer(other, self.override)
         cmds.modelEditor(other, edit=True, motionBlur=False)
         cmds.refresh(force=True)
@@ -118,38 +118,56 @@ class TestMotionBlurPerViewport(mtohUtils.MayaHydraBaseTestCase):
     def assertDifferent(self, image1, image2, message):
         self.assertFalse(self.compare(image1, image2).passed, message)
 
-    def setMotionBlur(self, testOn, otherOn, other):
+    def setMotionBlur(self, testOn, otherOn, other, active=None):
         cmds.modelEditor(self.activeEditor, edit=True, motionBlur=testOn)
         cmds.modelEditor(other, edit=True, motionBlur=otherOn)
+        if active is not None:
+            cmds.modelEditor(active, edit=True, activeView=True)
         self.stepToFrame()
 
     # What: a viewport with motion blur off doesn't blur while another one has it on.
     # How: two Flash viewports through two cameras with the same view, on a fast moving cube.
     # Capture each with motion blur off in both, then on in one of them, then in the other one.
-    # Expect: each viewport blurs only while its own motion blur is on. Flash collects motion
-    # data for every viewport as soon as one blurs, so this checks that it blurs only through
-    # the camera of a viewport with motion blur on, the one with an open shutter.
+    # Expect: each viewport blurs only while it is active with its own motion blur on.
     def test_viewportWithoutMotionBlurStaysSharp(self):
         self.makeMovingCubeScene()
         other = self.addOtherViewport()
 
-        self.setMotionBlur(False, False, other)
+        self.setMotionBlur(False, False, other, active=self.activeEditor)
         testSharp = self.capture(self.activeEditor, "testSharp")
         otherSharp = self.capture(other, "otherSharp")
 
-        self.setMotionBlur(True, False, other)
+        self.setMotionBlur(True, False, other, active=self.activeEditor)
         testOn = self.capture(self.activeEditor, "testOn")
         otherOff = self.capture(other, "otherOff")
         self.assertDifferent(testSharp, testOn, "Turning motion blur on didn't blur the cube")
         self.assertSame(otherSharp, otherOff,
                         "The viewport with motion blur off blurs while another viewport has it on")
 
-        self.setMotionBlur(False, True, other)
-        testOff = self.capture(self.activeEditor, "testOff")
+        self.setMotionBlur(False, True, other, active=other)
         otherOn = self.capture(other, "otherOn")
+        testOff = self.capture(self.activeEditor, "testOff")
         self.assertDifferent(otherSharp, otherOn, "Turning motion blur on didn't blur the cube")
         self.assertSame(testSharp, testOff,
                         "The viewport with motion blur off blurs while another viewport has it on")
+
+    # What: two viewports sharing the same camera still keep motion blur independent.
+    # How: both viewports look through persp; turn motion blur on in only one of them.
+    # Expect: the active viewport with motion blur on blurs, the one with motion blur off stays sharp.
+    def test_sharedCameraStaysSharpWithoutMotionBlur(self):
+        self.makeMovingCubeScene()
+        other = self.addOtherViewport(camera="persp")
+
+        self.setMotionBlur(False, False, other, active=self.activeEditor)
+        testSharp = self.capture(self.activeEditor, "sharedTestSharp")
+        otherSharp = self.capture(other, "sharedOtherSharp")
+
+        self.setMotionBlur(True, False, other, active=self.activeEditor)
+        testOn = self.capture(self.activeEditor, "sharedTestOn")
+        otherOff = self.capture(other, "sharedOtherOff")
+        self.assertDifferent(testSharp, testOn, "Turning motion blur on didn't blur the cube")
+        self.assertSame(otherSharp, otherOff,
+                        "Viewport with motion blur off blurred while sharing camera with blurred viewport")
 
 if __name__ == '__main__':
     fixturesUtils.runTests(globals())
