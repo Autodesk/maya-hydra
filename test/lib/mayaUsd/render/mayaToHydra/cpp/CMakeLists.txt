@@ -60,6 +60,7 @@ target_sources(${TARGET_NAME}
         testNurbsSurfaces.cpp
         testMeshSubdivTags.cpp
         testGeomSubsetsPicking.cpp
+        testTrimMeshForGeomSubset.cpp
         testSinglePicking.cpp
         testSceneIndexDirtying.cpp
         testUsdStageInvalidate.cpp
